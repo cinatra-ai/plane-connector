@@ -5,9 +5,10 @@
 // tool; never mint/attach a Nango bearer (Plane uses X-API-Key — the row's auth
 // is null and the bridge holds the PAT server-side).
 
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
 
-import { autoConnectPlaneConfig, autoSetupLocalPlane, probePlaneMcpBridge, LOCAL_PLANE, type PlaneDevSetupDeps } from "../dev-setup";
+import { _resetPlaneDepsForTests, registerPlaneConnector } from "../deps";
+import { autoConnectPlaneConfig, autoSetupLocalPlane, probePlaneMcpBridge, runDevSetup, LOCAL_PLANE, type PlaneDevSetupDeps } from "../dev-setup";
 
 function makeDeps(): { deps: PlaneDevSetupDeps; upsertServer: ReturnType<typeof vi.fn>; getServerById: ReturnType<typeof vi.fn>; log: ReturnType<typeof vi.fn> } {
   const upsertServer = vi.fn();
@@ -80,6 +81,7 @@ const originalEnv = { ...process.env };
 afterEach(() => {
   global.fetch = originalFetch;
   process.env = { ...originalEnv };
+  _resetPlaneDepsForTests();
   vi.restoreAllMocks();
 });
 
@@ -160,36 +162,60 @@ describe("probePlaneMcpBridge (MCP Streamable-HTTP handshake)", () => {
 });
 
 describe("autoConnectPlaneConfig (facet 1 — headless demo auto-connect, never-throw)", () => {
-  beforeEach(() => {
-    delete process.env.PLANE_URL;
-    delete process.env.PLANE_ADMIN_EMAIL;
-    delete process.env.PLANE_ADMIN_PASSWORD;
-  });
-
-  it("plain dev boot (no admin creds in env) → soft no-op, logs the skip, never throws", async () => {
+  it("plain dev boot (no override set) → soft no-op, logs the skip, never throws", async () => {
     const log = vi.fn();
     await expect(autoConnectPlaneConfig(log)).resolves.toBeUndefined();
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/auto-connect: skipped/));
   });
 
-  it("admin creds present but host deps unbound → caught, logs the skip, never throws", async () => {
-    // With admin creds set, runPlaneAutoConnect proceeds to resolve host deps
-    // (getPlaneDeps), which THROWS in this bare test process (no register()).
-    // autoConnectPlaneConfig must swallow that so a dev boot never rejects.
-    process.env.PLANE_URL = "http://localhost:3400";
-    process.env.PLANE_ADMIN_EMAIL = "admin@plane.localhost";
-    process.env.PLANE_ADMIN_PASSWORD = "dev-only-not-a-real-secret";
+  it("reads the base URL and the admin creds from the host's override road", async () => {
+    const fetchMock = vi.fn(async (_url: string) => new Response("", { status: 599 }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    registerPlaneConnector({
+      secretsCodec: { encryptSecret: () => ({ ciphertext: "", iv: "" }), decryptSecret: () => "" },
+      loadInstanceConfig: async () => null,
+      saveInstanceConfig: async () => {},
+      resolveEnvOverrides: () => ({
+        baseUrl: "http://plane.override.test",
+        adminEmail: "admin@plane.localhost",
+        adminPassword: "dev-only-not-a-real-secret",
+      }),
+    });
     const log = vi.fn();
-    await expect(autoConnectPlaneConfig(log)).resolves.toBeUndefined();
-    expect(log).toHaveBeenCalledWith(expect.stringMatching(/host deps not bound/));
+    await autoConnectPlaneConfig(log);
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain("http://plane.override.test/api/instances/");
+  });
+});
+
+describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
+  it("wires the row at the URL the host resolves and ignores the old process variable", async () => {
+    process.env.PLANE_MCP_URL = "http://plane.process.test/mcp";
+    global.fetch = mockMcpBridge(["list_projects"]);
+    const { deps, upsertServer } = makeDeps();
+    const resolveEnvOverrides = vi.fn((_pkg: string) => ({ mcpUrl: "http://plane.override.test/mcp" }));
+    const impls: Record<string, unknown> = {
+      "@cinatra-ai/host:external-mcp-registry": deps.registry,
+      "@cinatra-ai/host:connector-config": { resolveEnvOverrides },
+    };
+    const ctx = {
+      capabilities: {
+        resolveProviders: (id: string) => (impls[id] ? [{ packageName: "host", impl: impls[id] }] : []),
+      },
+      helpers: deps.helpers,
+      log: deps.log,
+    } as unknown as Parameters<typeof runDevSetup>[0];
+
+    const r = await runDevSetup(ctx);
+
+    expect(r.status).toBe("created");
+    expect(resolveEnvOverrides).toHaveBeenCalledWith("@cinatra-ai/plane-connector");
+    expect(upsertServer).toHaveBeenCalledWith(
+      expect.objectContaining({ serverUrl: "http://plane.override.test/mcp" }),
+    );
   });
 });
 
 describe("autoSetupLocalPlane", () => {
-  beforeEach(() => {
-    delete process.env[LOCAL_PLANE.mcpUrlEnvVar];
-  });
-
   it("container down → skipped with the compose profile hint", async () => {
     const { deps } = makeDeps();
     (deps.helpers.probeDockerContainer as ReturnType<typeof vi.fn>).mockReturnValueOnce(false);
@@ -201,33 +227,31 @@ describe("autoSetupLocalPlane", () => {
     expect(r.reason).toMatch(/--profile plane/);
   });
 
-  it("no PLANE_MCP_URL configured → skipped, no row written, one-time hint logged", async () => {
+  it("no MCP bridge URL configured → skipped, no row written, one-time hint logged", async () => {
     const { deps, upsertServer, log } = makeDeps();
 
     const r = await autoSetupLocalPlane(deps);
 
     expect(r.status).toBe("skipped");
     expect(upsertServer).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledWith(expect.stringMatching(/No PLANE_MCP_URL set/));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`No ${LOCAL_PLANE.mcpUrlEnvVar} set`));
   });
 
-  it("PLANE_MCP_URL set but bridge does not answer the handshake → skipped, no row written", async () => {
-    process.env[LOCAL_PLANE.mcpUrlEnvVar] = "http://localhost:9999/mcp";
+  it("MCP bridge URL set but the bridge does not answer the handshake → skipped, no row written", async () => {
     global.fetch = vi.fn(async () => new Response("", { status: 500 })) as unknown as typeof fetch;
     const { deps, upsertServer } = makeDeps();
 
-    const r = await autoSetupLocalPlane(deps);
+    const r = await autoSetupLocalPlane({ ...deps, mcpUrl: "http://localhost:9999/mcp" });
 
     expect(r.status).toBe("skipped");
     expect(upsertServer).not.toHaveBeenCalled();
   });
 
   it("bridge answers the handshake → wires an enabled streamable-http row, Layer-A allowlist, no bearer", async () => {
-    process.env[LOCAL_PLANE.mcpUrlEnvVar] = "http://localhost:9999/mcp";
     global.fetch = mockMcpBridge(["list_projects"]);
     const { deps, upsertServer } = makeDeps();
 
-    const r = await autoSetupLocalPlane(deps);
+    const r = await autoSetupLocalPlane({ ...deps, mcpUrl: "http://localhost:9999/mcp" });
 
     expect(r.status).toBe("created");
     expect(upsertServer).toHaveBeenCalledWith(
