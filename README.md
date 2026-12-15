@@ -1,6 +1,6 @@
 # Plane
 
-Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (project management). Configure with a Plane base URL, workspace slug, project id, and a user-level Plane API token (minted via **Profile → API Tokens** in Plane). A Plane outage never breaks a trigger — the connector is fail-open.
+Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (project management). A Plane outage never breaks a trigger — the connector is fail-open.
 
 **Setup:** The connector requires a Plane base URL (e.g. `http://plane.example.com`), a workspace slug, a project id, and a user-level Plane API token (`plane_api_…`, minted in Plane under **Profile → API Tokens**). These are stored via the host connector-config store with the PAT encrypted at rest.
 
