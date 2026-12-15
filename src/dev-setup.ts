@@ -418,12 +418,18 @@ export async function autoConnectPlaneConfig(log: (message: string) => void): Pr
 }
 
 /** The MCP bridge URL, from the host's manifest-declared override road. A host
- *  without the member, or an unset variable, yields none. */
+ *  without the member, an unset variable, or a host that fails to answer yields
+ *  none: this hook never throws. The error's text is not logged. */
 function resolveMcpUrl(ctx: ExtensionDevSetupContext): string | undefined {
-  const config = ctx.capabilities.resolveProviders("@cinatra-ai/host:connector-config")[0]?.impl as
-    | { resolveEnvOverrides?(packageName: string): Record<string, string> }
-    | undefined;
-  return config?.resolveEnvOverrides?.("@cinatra-ai/plane-connector")?.mcpUrl;
+  try {
+    const config = ctx.capabilities.resolveProviders("@cinatra-ai/host:connector-config")[0]?.impl as
+      | { resolveEnvOverrides?(packageName: string): Record<string, string> }
+      | undefined;
+    return config?.resolveEnvOverrides?.("@cinatra-ai/plane-connector")?.mcpUrl;
+  } catch {
+    ctx.log("[plane] the host could not read the declared overrides; the MCP bridge URL counts as not set");
+    return undefined;
+  }
 }
 
 /** The `cinatra.devSetup` entry point the host's dev-only shell invokes. */

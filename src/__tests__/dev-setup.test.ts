@@ -8,6 +8,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 
 import { _resetPlaneDepsForTests, registerPlaneConnector } from "../deps";
+import { SUPPORTED_PLANE_VERSIONS } from "../plane-provision";
 import { autoConnectPlaneConfig, autoSetupLocalPlane, probePlaneMcpBridge, runDevSetup, LOCAL_PLANE, type PlaneDevSetupDeps } from "../dev-setup";
 
 function makeDeps(): { deps: PlaneDevSetupDeps; upsertServer: ReturnType<typeof vi.fn>; getServerById: ReturnType<typeof vi.fn>; log: ReturnType<typeof vi.fn> } {
@@ -168,9 +169,21 @@ describe("autoConnectPlaneConfig (facet 1 — headless demo auto-connect, never-
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/auto-connect: skipped/));
   });
 
-  it("reads the base URL and the admin creds from the host's override road", async () => {
-    const fetchMock = vi.fn(async (_url: string) => new Response("", { status: 599 }));
-    global.fetch = fetchMock as unknown as typeof fetch;
+  it("signs in at the base URL and with the admin creds the host's override road gives", async () => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    const signIns: string[] = [];
+    global.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "http://plane.override.test/api/instances/") return json({ instance: { current_version: SUPPORTED_PLANE_VERSIONS[0] } });
+      if (url === "http://plane.override.test/auth/get-csrf-token/") return json({ csrf_token: "csrf-1" });
+      if (url === "http://plane.override.test/api/instances/admins/sign-up/") return json({});
+      if (url === "http://plane.override.test/auth/sign-in/") {
+        signIns.push(String(init?.body));
+        // A refused sign-in ends the run here; what reached it is what this test reads.
+        return new Response("", { status: 401 });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    }) as unknown as typeof fetch;
     registerPlaneConnector({
       secretsCodec: { encryptSecret: () => ({ ciphertext: "", iv: "" }), decryptSecret: () => "" },
       loadInstanceConfig: async () => null,
@@ -181,9 +194,12 @@ describe("autoConnectPlaneConfig (facet 1 — headless demo auto-connect, never-
         adminPassword: "dev-only-not-a-real-secret",
       }),
     });
-    const log = vi.fn();
-    await autoConnectPlaneConfig(log);
-    expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain("http://plane.override.test/api/instances/");
+    await expect(autoConnectPlaneConfig(vi.fn())).resolves.toBeUndefined();
+    expect(signIns).toHaveLength(1);
+    expect(Object.fromEntries(new URLSearchParams(signIns[0]))).toEqual({
+      email: "admin@plane.localhost",
+      password: "dev-only-not-a-real-secret",
+    });
   });
 });
 
@@ -212,6 +228,31 @@ describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
     expect(upsertServer).toHaveBeenCalledWith(
       expect.objectContaining({ serverUrl: "http://plane.override.test/mcp" }),
     );
+  });
+
+  it("a host that throws on the overrides is a soft skip, never a rejection", async () => {
+    const { deps, upsertServer, log } = makeDeps();
+    const impls: Record<string, unknown> = {
+      "@cinatra-ai/host:external-mcp-registry": deps.registry,
+      "@cinatra-ai/host:connector-config": {
+        resolveEnvOverrides: () => {
+          throw new Error("text-of-the-host-error");
+        },
+      },
+    };
+    const ctx = {
+      capabilities: {
+        resolveProviders: (id: string) => (impls[id] ? [{ packageName: "host", impl: impls[id] }] : []),
+      },
+      helpers: deps.helpers,
+      log: deps.log,
+    } as unknown as Parameters<typeof runDevSetup>[0];
+
+    const r = await runDevSetup(ctx);
+
+    expect(r.status).toBe("skipped");
+    expect(upsertServer).not.toHaveBeenCalled();
+    expect(log.mock.calls.flat().join("\n")).not.toContain("text-of-the-host-error");
   });
 });
 
