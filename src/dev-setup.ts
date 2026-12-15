@@ -18,7 +18,7 @@
 //     Twenty.
 //   - MCP BRIDGE: Plane CE itself is NOT an MCP server; the FastMCP bridge is a
 //     SEPARATE process and is NOT in the community compose. We therefore wire
-//     an enabled row ONLY when a real bridge URL (PLANE_MCP_URL) answers
+//     an enabled row ONLY when a real bridge URL answers
 //     `tools/list` — never a misleading row pointing at a non-existent endpoint.
 //   - PAT MINT: minted via the USER-level `POST /api/users/api-tokens/`, which
 //     needs an authenticated session. Plane has NO headless CLI mint (unlike
@@ -29,15 +29,19 @@
 //
 // DEMO AUTO-CONNECT (cinatra#1238; owner ruling 2026-07-23 (groganz) — Plane
 // posture is AUTOMATIC, the manual-PAT carve-out is withdrawn). When the demo
-// bring-up has placed instance-admin credentials in the environment
-// (`PLANE_URL` + `PLANE_ADMIN_EMAIL` + `PLANE_ADMIN_PASSWORD`), this hook first
+// bring-up has set the manifest-declared overrides (`cinatra.envOverrides`) for
+// the base URL and the instance-admin credentials, this hook first
 // runs `runPlaneAutoConnect` to headlessly mint + validate + persist a Plane
 // connector config, so the connector shows "Connected" with NO manual paste.
 // A plain dev boot with those vars unset is a NO-OP for that step (the
 // manual-paste path in the setup page remains) and the row-wiring below is
 // unchanged. The two facets are independent: the persisted config drives the
 // connector's REST PM-sync + "Connected" state; the row below exposes the MCP
-// bridge tools to agents when `PLANE_MCP_URL` answers.
+// bridge tools to agents when the declared MCP bridge URL answers.
+//
+// ENVIRONMENT: this hook reads no process environment. The host resolves the
+// values the manifest declares (`resolveEnvOverrides` on
+// `@cinatra-ai/host:connector-config`).
 //
 // Idempotent. Soft-fails (returns a status object) — never throws. Secret-safe:
 // no credentials are sent or logged (only a static JSON-RPC envelope; the
@@ -70,8 +74,9 @@ export const LOCAL_PLANE = {
   // workspace slug from env) fronted by mcp-proxy so it serves MCP
   // Streamable-HTTP on loopback. Not part of the community compose — the demo
   // `--profile plane-mcp` brings it up and sets this URL; wired only when it
-  // answers the MCP handshake with a real Plane tool.
-  mcpUrlEnvVar: "PLANE_MCP_URL",
+  // answers the MCP handshake with a real Plane tool. The name the manifest
+  // declares for `settings:mcpUrl`; used in messages only.
+  mcpUrlEnvVar: "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_MCP_URL",
   // Layer-A native-tool allowlist (DIRECT tool names; `allowedCatalogTools`
   // stays null). Read + work-item write verbs the PM-sync port needs.
   allowedTools: [
@@ -89,6 +94,8 @@ export type PlaneDevSetupDeps = {
   registry: Pick<HostExternalMcpRegistryService, "getServerById" | "upsertServer">;
   helpers: ExtensionDevSetupContext["helpers"];
   log: (message: string) => void;
+  /** The MCP bridge URL the host resolved from the manifest-declared override. */
+  mcpUrl?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -264,7 +271,7 @@ export async function probePlaneMcpBridge(url: string): Promise<number | null> {
 /**
  * The Plane auto-setup body (exported for tests; `runDevSetup` wraps it with
  * capability resolution). Wires an enabled `external_mcp_servers` row ONLY
- * when a real Plane MCP bridge (PLANE_MCP_URL) answers `tools/list`; otherwise
+ * when a real Plane MCP bridge (`deps.mcpUrl`) answers `tools/list`; otherwise
  * logs a one-time setup hint and skips the row.
  */
 export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<ExtensionDevSetupStatus> {
@@ -300,7 +307,7 @@ export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<Exte
 
   // Only wire an enabled MCP row when a REAL Plane MCP bridge answers tools/list.
   // The community compose ships no bridge, so the common path skips the row.
-  const mcpUrl = process.env[LOCAL_PLANE.mcpUrlEnvVar]?.trim();
+  const mcpUrl = deps.mcpUrl?.trim();
   if (!mcpUrl) {
     deps.log(
       `${setupHint} (No ${LOCAL_PLANE.mcpUrlEnvVar} set — the optional Plane MCP bridge ` +
@@ -314,15 +321,16 @@ export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<Exte
     };
   }
 
+  // The address may carry a credential, so no message prints it: each names the variable instead.
   const toolCount = await probePlaneMcpBridge(mcpUrl);
   if (toolCount === null) {
     deps.log(
-      `${setupHint} (${LOCAL_PLANE.mcpUrlEnvVar}=${mcpUrl} did not answer tools/list — not wiring a row ` +
+      `${setupHint} (the address in ${LOCAL_PLANE.mcpUrlEnvVar} did not answer tools/list — not wiring a row ` +
         `that points at an unreachable/non-MCP endpoint.)`,
     );
     return {
       status: "skipped",
-      reason: `Plane up; ${LOCAL_PLANE.mcpUrlEnvVar} (${mcpUrl}) did not answer tools/list`,
+      reason: `Plane up; the address in ${LOCAL_PLANE.mcpUrlEnvVar} did not answer tools/list`,
     };
   }
 
@@ -354,7 +362,8 @@ export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<Exte
   } catch (err) {
     return {
       status: "error",
-      reason: `upsertExternalMcpServer failed: ${err instanceof Error ? err.message : String(err)}`,
+      // The store's own text may repeat the values it was given, so only the kind of error is named.
+      reason: `upsertExternalMcpServer failed (${err instanceof Error ? err.name : "unknown error"})`,
     };
   }
 
@@ -364,7 +373,7 @@ export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<Exte
     siteUrl: LOCAL_PLANE.serverUrl,
     detail:
       `row ${LOCAL_PLANE.rowId} ${existing ? "refreshed" : "created"} ` +
-      `(MCP bridge ${mcpUrl} advertised ${toolCount} tools; ${LOCAL_PLANE.allowedTools.length} Layer-A tools allowlisted; no bearer — X-API-Key auth)`,
+      `(the MCP bridge advertised ${toolCount} tools; ${LOCAL_PLANE.allowedTools.length} Layer-A tools allowlisted; no bearer — X-API-Key auth)`,
   };
 }
 
@@ -385,8 +394,8 @@ function isRegistryService(impl: unknown): impl is HostExternalMcpRegistryServic
 
 /**
  * Demo auto-connect (cinatra#1238; owner ruling 2026-07-23 (groganz)). When the
- * demo bring-up has provisioned instance-admin credentials into the environment
- * (`PLANE_URL` + `PLANE_ADMIN_EMAIL` + `PLANE_ADMIN_PASSWORD`), headlessly mint,
+ * demo bring-up has set the manifest-declared overrides for the base URL and the
+ * instance-admin credentials (resolved by the host), headlessly mint,
  * validate, and persist a Plane connector config through the connector's OWN
  * proven `runPlaneAutoConnect` (#40/#41) so the connector shows "Connected" with
  * no manual paste. A plain dev boot (those vars unset) is a soft no-op.
@@ -398,7 +407,7 @@ function isRegistryService(impl: unknown): impl is HostExternalMcpRegistryServic
  */
 export async function autoConnectPlaneConfig(log: (message: string) => void): Promise<void> {
   try {
-    const result = await runPlaneAutoConnect(process.env);
+    const result = await runPlaneAutoConnect();
     // `note`/`fingerprint`/`version` are all secret-free (fixed labels + a
     // 12-hex sha256 fingerprint) — safe to surface.
     const fp = result.fingerprint ? ` fp=${result.fingerprint}` : "";
@@ -407,6 +416,21 @@ export async function autoConnectPlaneConfig(log: (message: string) => void): Pr
     // Deps slot not yet bound, or any other unexpected throw — a plain dev boot
     // with no demo credentials is the common case and must never break dev boot.
     log("Plane connector auto-connect: skipped (host deps not bound or unavailable)");
+  }
+}
+
+/** The MCP bridge URL, from the host's manifest-declared override road. A host
+ *  without the member, an unset variable, or a host that fails to answer yields
+ *  none: this hook never throws. The error's text is not logged. */
+function resolveMcpUrl(ctx: ExtensionDevSetupContext): string | undefined {
+  try {
+    const config = ctx.capabilities.resolveProviders("@cinatra-ai/host:connector-config")[0]?.impl as
+      | { resolveEnvOverrides?(packageName: string): Record<string, string> }
+      | undefined;
+    return config?.resolveEnvOverrides?.("@cinatra-ai/plane-connector")?.mcpUrl;
+  } catch {
+    ctx.log("[plane] the host could not read the declared overrides; the MCP bridge URL counts as not set");
+    return undefined;
   }
 }
 
@@ -419,7 +443,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   await autoConnectPlaneConfig(ctx.log);
 
   // Facet 2: wire the external_mcp_servers row when a real Plane MCP bridge
-  // answers `tools/list` at PLANE_MCP_URL (exposes Plane tools to agents).
+  // answers `tools/list` at the declared URL (exposes Plane tools to agents).
   const registryImpl = ctx.capabilities.resolveProviders("@cinatra-ai/host:external-mcp-registry")[0]?.impl ?? null;
   if (!isRegistryService(registryImpl)) {
     return { status: "skipped", reason: "host services unresolved (external-mcp-registry)" };
@@ -428,5 +452,6 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
     registry: registryImpl,
     helpers: ctx.helpers,
     log: ctx.log,
+    mcpUrl: resolveMcpUrl(ctx),
   });
 }
