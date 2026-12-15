@@ -290,7 +290,7 @@ describe("autoSetupLocalPlane", () => {
     const { deps, upsertServer, log } = makeDeps();
     if (refuses) {
       upsertServer.mockImplementation(() => {
-        throw new Error(`insert failed for ${mcpUrl}`);
+        throw Object.assign(new Error(`insert failed for ${mcpUrl}`), { name: `StoreError ${mcpUrl}` });
       });
     }
 

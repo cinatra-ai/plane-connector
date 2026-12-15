@@ -359,12 +359,9 @@ export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<Exte
       allowedTools: [...LOCAL_PLANE.allowedTools],
       allowedCatalogTools: null,
     });
-  } catch (err) {
-    return {
-      status: "error",
-      // The store's own text may repeat the values it was given, so only the kind of error is named.
-      reason: `upsertExternalMcpServer failed (${err instanceof Error ? err.name : "unknown error"})`,
-    };
+  } catch {
+    // Nothing of the store's error is repeated: its text may hold the values it was given.
+    return { status: "error", reason: "the MCP bridge row could not be saved" };
   }
 
   deps.log(setupHint);
