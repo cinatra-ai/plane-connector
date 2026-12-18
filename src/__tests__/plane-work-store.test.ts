@@ -970,6 +970,150 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       if (!out.serverRejected) expect(out.result.structuredContent.created).toBe(true);
       expect(methods()).toEqual(["GET", "POST", "GET"]);
     });
+
+    // cinatra#6303: comment and close, through their registration.
+    const richHtml = (status: string) =>
+      `<h2>Plan</h2><p><strong>Bold</strong> text a person wrote</p><p>[cinatra-work-store]</p><p>status: ${status}</p><p>deps: proj1/a|proj1/b</p><p>[/cinatra-work-store]</p>`;
+    const own = (status: string, extra: Record<string, unknown> = {}) => ({
+      ...rawItem({ id: "wi-1", key: "proj1/build", status, title: "Build the thing" }),
+      description_html: richHtml(status),
+      ...extra,
+    });
+    const foreign = {
+      id: "wi-0",
+      name: "Other work [cinatra-work:proj1/other] [cinatra-work:proj1/build]",
+      description_stripped: "[cinatra-work-store]\nstatus: todo\ndeps: \n[/cinatra-work-store]",
+      updated_at: "2026-07-01T00:00:00Z",
+    };
+
+    for (const [tool, args] of [
+      ["plane_work_item_comment_add", { naturalKey: "proj1/build", body: "x" }],
+      ["plane_work_item_close", { naturalKey: "proj1/build" }],
+    ] as const) {
+      it(`${tool}: a title holding the key's marker after another key's marker is not that key's item: not_found, no write`, async () => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [foreign], next_cursor: null }));
+        const out = await call(tool, args);
+        expect(out.serverRejected).toBe(false);
+        if (!out.serverRejected) expect(refusalCode(out.result)).toBe("not_found");
+        expect(methods()).toEqual(["GET"]);
+      });
+
+      it(`${tool}: an unknown key is not_found, no write`, async () => {
+        fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }));
+        const out = await call(tool, args);
+        if (!out.serverRejected) expect(refusalCode(out.result)).toBe("not_found");
+        expect(out.serverRejected).toBe(false);
+        expect(methods()).toEqual(["GET"]);
+      });
+
+      it(`${tool}: two items carrying the key exactly are ambiguous: conflict, no write`, async () => {
+        const twin = { ...own("todo"), id: "wi-2" };
+        fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [own("todo"), twin], next_cursor: null }));
+        const out = await call(tool, args);
+        if (!out.serverRejected) expect(refusalCode(out.result)).toBe("conflict");
+        expect(out.serverRejected).toBe(false);
+        expect(methods()).toEqual(["GET"]);
+      });
+
+      it(`${tool}: an unknown field is a validation refusal, and a key with a reserved label fails the registered schema, no Plane call`, async () => {
+        const unknownField = await call(tool, { ...args, projectId: "other" });
+        expect(unknownField.serverRejected).toBe(false);
+        if (!unknownField.serverRejected) expect(refusalCode(unknownField.result)).toBe("validation");
+        // A declared field is checked against its type by the server first.
+        expect((await call(tool, { ...args, naturalKey: "status:blocked" })).serverRejected).toBe(true);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    }
+
+    it("plane_work_item_comment_add: sends plain text escaped, one paragraph per line, to the exact item, and returns what Plane stored", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [foreign, own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "cm-1" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, { results: [{ id: "cm-1", comment_stripped: "<b>literal</b> & more\n line 2", created_at: "2026-07-02T00:00:00Z" }] }),
+        );
+      const out = await call("plane_work_item_comment_add", { naturalKey: "proj1/build", body: "<b>literal</b> & more\nline 2" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) {
+        expect(out.result.isError).toBeUndefined();
+        expect(out.result.structuredContent.comment).toMatchObject({ id: "cm-1", body: "<b>literal</b> & more\n line 2" });
+      }
+      expect(fetchMock.mock.calls[1][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/comments/`);
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({
+        comment_html: "<p>&lt;b&gt;literal&lt;/b&gt; &amp; more</p><p>line 2</p>",
+      });
+      everyCallInProject();
+    });
+
+    it("plane_work_item_comment_add: a comment altered by white space (a b read back as ab) is refused as write_verification", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "cm-2" }))
+        .mockResolvedValueOnce(jsonResponse(200, { results: [{ id: "cm-2", comment_stripped: "ab", created_at: "2026-07-02T00:00:00Z" }] }));
+      const out = await call("plane_work_item_comment_add", { naturalKey: "proj1/build", body: "a b" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("write_verification");
+    });
+
+    it("plane_work_item_close: a stale list version (no timestamp in the list row) does not refuse an unchanged item; the version comes from the detail read", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress", { updated_at: "" })], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
+        .mockResolvedValueOnce(jsonResponse(200, own("done")));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) {
+        expect(out.result.isError).toBeUndefined();
+        expect(out.result.structuredContent.item).toMatchObject({ id: "wi-1", status: "done" });
+      }
+      expect(methods()).toEqual(["GET", "GET", "GET", "PATCH", "GET"]);
+      expect(fetchMock.mock.calls[3][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/`);
+      everyCallInProject();
+    });
+
+    it("plane_work_item_close: changes only the status inside the stored HTML; no title, dates, assignees or rewritten rich text are sent", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
+        .mockResolvedValueOnce(jsonResponse(200, own("cancelled")));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build", status: "cancelled" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(out.result.structuredContent.item).toMatchObject({ id: "wi-1", status: "cancelled" });
+      const [, init] = fetchMock.mock.calls[3];
+      expect(init.method).toBe("PATCH");
+      expect(JSON.parse(init.body as string)).toEqual({ description_html: richHtml("cancelled") });
+    });
+
+    it("plane_work_item_close: an item whose stored HTML holds no metadata block is refused as conflict, not rewritten", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress", { description_html: "<p>Only rich text</p>" })))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress", { description_html: "<p>Only rich text</p>" })));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build" });
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("conflict");
+      expect(methods().every((m) => m === "GET")).toBe(true);
+    });
+
+    it("plane_work_item_comment_add: a body of white space only is a validation refusal, no Plane call", async () => {
+      const out = await call("plane_work_item_comment_add", { naturalKey: "proj1/build", body: "  \n\t " });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("validation");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("plane_work_item_close: an item changed between its detail read and the update is refused as conflict, no write", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress", { updated_at: "2026-07-02T00:00:00Z" })));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build", status: "cancelled" });
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("conflict");
+      expect(methods().every((m) => m === "GET")).toBe(true);
+    });
   });
 
   describe("a configuration that cannot be read", () => {

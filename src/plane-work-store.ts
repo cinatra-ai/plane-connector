@@ -117,6 +117,7 @@ interface PlaneWorkStoreImpl {
     item: PmWorkItemDraftLocal;
   }): Promise<{ item: PmWorkItemLocal; created: boolean }>;
   getWorkItemByKey(input: { naturalKey: string }): Promise<PmWorkItemLocal | null>;
+  getWorkItemByExactKey(input: { naturalKey: string }): Promise<PmWorkItemLocal | null>;
   getWorkItem(input: { id: string }): Promise<PmWorkItemLocal | null>;
   listWorkItems(): Promise<PmWorkItemLocal[]>;
   updateWorkItem(input: {
@@ -127,6 +128,11 @@ interface PlaneWorkStoreImpl {
   closeWorkItem(input: {
     id: string;
     status?: "done" | "cancelled";
+    expectedVersion?: string;
+  }): Promise<PmWorkItemLocal>;
+  closeWorkItemStateOnly(input: {
+    id: string;
+    status: "done" | "cancelled";
     expectedVersion?: string;
   }): Promise<PmWorkItemLocal>;
   addComment(input: { id: string; body: string }): Promise<PmWorkItemCommentLocal>;
@@ -219,7 +225,7 @@ function readDescription(raw: PlaneWorkItem): string {
  *  already whitespace-clean and non-empty, so their on-the-wire HTML is IDENTICAL
  *  either way — only the human body gains fidelity, and the live-proven block
  *  round-trip is unchanged. */
-function textToHtml(text: string): string {
+export function textToHtml(text: string): string {
   return text
     .split("\n")
     .map((line) => {
@@ -588,6 +594,13 @@ async function findRawByKey(naturalKey: string): Promise<PlaneWorkItem | null> {
 // is derived from its FIRST marker. Only an item whose derived key equals the
 // requested key is that key's item; a title that merely contains this key's
 // marker (after another key's marker, or twice beside another) is not.
+/** Every item whose derived key equals the requested key exactly. */
+async function listRawByExactKey(naturalKey: string): Promise<PlaneWorkItem[]> {
+  return (await listAllByMarker(markerFor(naturalKey))).filter(
+    (w) => naturalKeyFromName(w.name) === naturalKey,
+  );
+}
+
 async function findRawByExactKey(naturalKey: string): Promise<PlaneWorkItem | null> {
   const matches = (await listAllByMarker(markerFor(naturalKey))).filter(
     (w) => naturalKeyFromName(w.name) === naturalKey,
@@ -768,6 +781,21 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     return { item: await readBackAndAssert(created.id, draft), created: true };
   },
 
+  async getWorkItemByExactKey(input): Promise<PmWorkItemLocal | null> {
+    // cinatra#6303: the item whose derived key IS this key, for a write that
+    // addresses an existing item. More than one such item is ambiguous and
+    // refused (conflict), never resolved by a guess.
+    const matches = await listRawByExactKey(input.naturalKey);
+    if (matches.length === 0) return null;
+    if (matches.length > 1) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `${matches.length} work items carry the natural key "${input.naturalKey}"; the key is ambiguous`,
+      );
+    }
+    return toWorkItem(matches[0]);
+  },
+
   async getWorkItemByKey(input): Promise<PmWorkItemLocal | null> {
     const raw = await findRawByKey(input.naturalKey);
     return raw ? toWorkItem(raw) : null;
@@ -807,6 +835,51 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     }
     const desired = applyPatch(currentItem, input.patch);
     return patchToDraft(input.id, desired);
+  },
+
+  async closeWorkItemStateOnly(input): Promise<PmWorkItemLocal> {
+    // cinatra#6303: change ONLY the status. The status lives in the fenced
+    // metadata block inside the stored `description_html`, so the stored HTML is
+    // kept as it is and only the `status:` value inside the LAST block is
+    // replaced. Title, dates, assignees and the rich text a person wrote are not
+    // sent. An item whose stored HTML holds no such block is refused (conflict)
+    // rather than rewritten from its plain-text form.
+    const raw = await getRawById(input.id);
+    if (!raw) {
+      throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
+    }
+    const current = toWorkItem(raw);
+    if (input.expectedVersion !== undefined && input.expectedVersion !== current.version) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `version conflict for work item ${input.id}: expected "${input.expectedVersion}", live "${current.version}"`,
+      );
+    }
+    const html = raw.description_html ?? "";
+    const open = html.lastIndexOf(META_OPEN);
+    const close = open === -1 ? -1 : html.indexOf(META_CLOSE, open);
+    const block = open === -1 || close === -1 ? "" : html.slice(open, close);
+    const statusInBlock = /status:(?:\s|&nbsp;)*[a-z_]+/i;
+    if (!statusInBlock.test(block)) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `work item ${input.id} has no metadata block in its stored HTML whose status can be changed in place`,
+      );
+    }
+    const nextHtml =
+      html.slice(0, open) + block.replace(statusInBlock, `status: ${input.status}`) + html.slice(close);
+    await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, {
+      description_html: nextHtml,
+    });
+    const back = await getRawById(input.id);
+    const landed = back ? toWorkItem(back) : null;
+    if (!landed || landed.status !== input.status || landed.naturalKey !== current.naturalKey) {
+      throw new PlaneWorkStoreError(
+        "write_verification",
+        `Plane did not persist status "${input.status}" for work item ${input.id}`,
+      );
+    }
+    return landed;
   },
 
   async closeWorkItem(input): Promise<PmWorkItemLocal> {
