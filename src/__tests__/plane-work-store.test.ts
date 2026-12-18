@@ -920,6 +920,46 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it("itemJson: the create object as JSON text creates the item", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "wi-1" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", title: "Build the thing", status: "todo", deps: ["proj1/plan"], due: "2026-07-12" })),
+        );
+      const itemJson = JSON.stringify({ naturalKey: "proj1/build", title: "Build the thing", dueDate: "2026-07-12", dependsOn: ["proj1/plan"] });
+      const out = await call("plane_work_item_create", { itemJson });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) {
+        expect(out.result.isError).toBeUndefined();
+        expect(out.result.structuredContent.created).toBe(true);
+        expect(out.result.structuredContent.item).toMatchObject({ id: "wi-1", naturalKey: "proj1/build", dependsOn: ["proj1/plan"] });
+      }
+      expect(methods()).toEqual(["GET", "POST", "GET"]);
+      const sent = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+      expect(sent.name).toContain("[cinatra-work:proj1/build]");
+      expect(sent.target_date).toBe("2026-07-12");
+    });
+
+    it("itemJson: invalid JSON, a non-object, both forms together, too large, an invalid key inside, or an unknown field inside are validation refusals with no Plane call", async () => {
+      for (const args of [
+        { itemJson: "{not json" },
+        { itemJson: "[1,2]" },
+        { itemJson: "null" },
+        { itemJson: JSON.stringify({ naturalKey: "k1", title: "T" }), naturalKey: "k1" },
+        { itemJson: JSON.stringify({ naturalKey: "k1", title: "x".repeat(300 * 1024) }) },
+        { itemJson: JSON.stringify({ naturalKey: "status:blocked", title: "T" }) },
+        { itemJson: JSON.stringify({ naturalKey: "k1", title: "T", dependsOn: ["dep\n"] }) },
+        { itemJson: JSON.stringify({ naturalKey: "k1", title: "T", projectId: "other" }) },
+        { itemJson: JSON.stringify({ title: "T" }) },
+      ]) {
+        const out = await call("plane_work_item_create", args);
+        expect(out.serverRejected).toBe(false);
+        if (!out.serverRejected) expect(refusalCode(out.result)).toBe("validation");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("a valid create runs through the registration", async () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))

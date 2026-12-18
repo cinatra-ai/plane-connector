@@ -181,6 +181,58 @@ export const WorkItemCreateSchema = z
   })
   .strict();
 
+// cinatra#6285: a flow step without a model gives its arguments as text, so the
+// create object may also arrive as ONE string field, `itemJson` (the
+// wordpress_site_tool_write `argsJson` pattern). The text is parsed and checked
+// against the same strict object; `itemJson` together with direct fields is
+// refused, and the text is capped in size.
+export const ITEM_JSON_MAX_BYTES = 256 * 1024;
+
+/** The schema the create tool registers: the create fields, each optional so a
+ *  call may give `itemJson` instead, plus `itemJson`. Unknown fields pass
+ *  (`.loose()`) to the handler, whose strict check refuses them. */
+export const WorkItemCreateToolSchema = WorkItemCreateSchema.partial()
+  .extend({
+    itemJson: z
+      .string()
+      .optional()
+      .describe(
+        "The whole create object as the text of a JSON object, for a caller that can send only text. Give the fields or itemJson, not both.",
+      ),
+  })
+  .loose();
+
+/** The create input: the direct fields, or the object in `itemJson`. */
+function parseCreateInput(
+  raw: unknown,
+): { input: z.infer<typeof WorkItemCreateSchema> } | { refused: PlaneToolResult } {
+  if (raw === null || typeof raw !== "object" || !("itemJson" in raw)) {
+    return parseToolInput(WorkItemCreateSchema, raw);
+  }
+  const { itemJson, ...rest } = raw as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) {
+    return { refused: toolRefusal("validation", "give the create fields or itemJson, not both") };
+  }
+  if (typeof itemJson !== "string") {
+    return { refused: toolRefusal("validation", "itemJson must be the text of a JSON object") };
+  }
+  // A string has at least as many UTF-8 bytes as UTF-16 code units, so a long
+  // string is refused before it is encoded.
+  if (itemJson.length > ITEM_JSON_MAX_BYTES || new TextEncoder().encode(itemJson).length > ITEM_JSON_MAX_BYTES) {
+    return { refused: toolRefusal("validation", `itemJson is larger than ${ITEM_JSON_MAX_BYTES} bytes`) };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(itemJson);
+  } catch {
+    return { refused: toolRefusal("validation", "itemJson must be the text of a JSON object") };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { refused: toolRefusal("validation", "itemJson must be the text of a JSON object") };
+  }
+  return parseToolInput(WorkItemCreateSchema, parsed);
+}
+
 export const WorkItemsListSchema = z.object({}).strict();
 
 export type PlaneToolResult = {
@@ -257,7 +309,7 @@ async function oneAtATimePerKey<T>(slot: string, run: () => Promise<T>): Promise
 /** Create the item for a natural key. An existing item with that key is
  *  returned unchanged (`created: false`); nothing is written over it. */
 export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToolResult> {
-  const parsed = parseToolInput(WorkItemCreateSchema, raw);
+  const parsed = parseCreateInput(raw);
   if ("refused" in parsed) return parsed.refused;
   const input = parsed.input;
   // The configuration is read once for the whole call: the lock's project and

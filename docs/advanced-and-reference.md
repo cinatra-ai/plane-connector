@@ -51,8 +51,10 @@ project; an unknown input field is refused:
 - `plane_work_item_create` — create the item for a natural key. An existing
   item with that key is returned unchanged; nothing is written over it. Calls
   for the same key run one at a time within one Cinatra process; two processes
-  creating the same key at the same moment can still make two items. States
-  that it acts outward.
+  creating the same key at the same moment can still make two items. The
+  object may also be given as one JSON text, `itemJson` (not together with the
+  fields), so a flow step without a model can call it as a publishing step.
+  States that it acts outward.
 - `plane_work_items_list` — list the items Cinatra manages in the project.
   States that it does not act outward.
 

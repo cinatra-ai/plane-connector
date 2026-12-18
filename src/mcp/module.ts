@@ -9,7 +9,7 @@ import {
   planeProjectsListHandler,
   planeWorkItemCreateHandler,
   planeWorkItemsListHandler,
-  WorkItemCreateSchema,
+  WorkItemCreateToolSchema,
   WorkItemsListSchema,
 } from "./handlers";
 
@@ -28,6 +28,8 @@ const EmptySchema = z.object({});
 // run. Spread from a constant so an SDK config type without the field still
 // accepts it.
 const NO_OUTWARD = { outward: "none" as const };
+
+const PUBLISHING_STEP = { passthroughStep: "publishing" as const };
 
 function jsonResult<T>(value: T) {
   return {
@@ -87,14 +89,23 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
   // fields (`.loose()`), so they reach the handler, whose strict check refuses
   // them with a structured `validation` refusal; the declared fields are still
   // checked against their types before the handler runs.
+  //
+  // The create tool also declares `passthroughStep: "publishing"` (the
+  // wordpress_site_tool_write pattern, cinatra#3745): the host serves it to a
+  // flow step without a model only as a declared publishing step whose card a
+  // person released, once per released decision. Such a step gives its
+  // arguments as text, so the create object may arrive as `itemJson`. Spread
+  // from a constant: the SDK config type has no such field, and a host that
+  // does not read it ignores it.
   server.registerTool(
     "plane_work_item_create",
     {
       title: "plane_work_item_create",
       description:
-        "Create a work item in the configured Plane project, keyed by `naturalKey`. If an item with that key already exists, it is returned unchanged with `created: false` and nothing is written. Calls for the same key run one at a time within one Cinatra process; two processes creating the same key at the same moment can still make two items.",
-      inputSchema: WorkItemCreateSchema.loose(),
+        "Create a work item in the configured Plane project, keyed by `naturalKey`. Give the fields, or the whole object as the JSON text `itemJson` (not both). If an item with that key already exists, it is returned unchanged with `created: false` and nothing is written. Calls for the same key run one at a time within one Cinatra process; two processes creating the same key at the same moment can still make two items.",
+      inputSchema: WorkItemCreateToolSchema,
       outward: {},
+      ...PUBLISHING_STEP,
     },
     async (raw) => planeWorkItemCreateHandler(raw),
   );
