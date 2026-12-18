@@ -117,6 +117,7 @@ interface PlaneWorkStoreImpl {
     item: PmWorkItemDraftLocal;
   }): Promise<{ item: PmWorkItemLocal; created: boolean }>;
   getWorkItemByKey(input: { naturalKey: string }): Promise<PmWorkItemLocal | null>;
+  getWorkItemByExactKey(input: { naturalKey: string }): Promise<PmWorkItemLocal | null>;
   getWorkItem(input: { id: string }): Promise<PmWorkItemLocal | null>;
   listWorkItems(): Promise<PmWorkItemLocal[]>;
   updateWorkItem(input: {
@@ -219,7 +220,7 @@ function readDescription(raw: PlaneWorkItem): string {
  *  already whitespace-clean and non-empty, so their on-the-wire HTML is IDENTICAL
  *  either way — only the human body gains fidelity, and the live-proven block
  *  round-trip is unchanged. */
-function textToHtml(text: string): string {
+export function textToHtml(text: string): string {
   return text
     .split("\n")
     .map((line) => {
@@ -588,6 +589,13 @@ async function findRawByKey(naturalKey: string): Promise<PlaneWorkItem | null> {
 // is derived from its FIRST marker. Only an item whose derived key equals the
 // requested key is that key's item; a title that merely contains this key's
 // marker (after another key's marker, or twice beside another) is not.
+/** Every item whose derived key equals the requested key exactly. */
+async function listRawByExactKey(naturalKey: string): Promise<PlaneWorkItem[]> {
+  return (await listAllByMarker(markerFor(naturalKey))).filter(
+    (w) => naturalKeyFromName(w.name) === naturalKey,
+  );
+}
+
 async function findRawByExactKey(naturalKey: string): Promise<PlaneWorkItem | null> {
   const matches = (await listAllByMarker(markerFor(naturalKey))).filter(
     (w) => naturalKeyFromName(w.name) === naturalKey,
@@ -766,6 +774,21 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       throw new PlaneWorkStoreError("write_verification", "Plane CREATE work-item returned no id");
     }
     return { item: await readBackAndAssert(created.id, draft), created: true };
+  },
+
+  async getWorkItemByExactKey(input): Promise<PmWorkItemLocal | null> {
+    // cinatra#6303: the item whose derived key IS this key, for a write that
+    // addresses an existing item. More than one such item is ambiguous and
+    // refused (conflict), never resolved by a guess.
+    const matches = await listRawByExactKey(input.naturalKey);
+    if (matches.length === 0) return null;
+    if (matches.length > 1) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `${matches.length} work items carry the natural key "${input.naturalKey}"; the key is ambiguous`,
+      );
+    }
+    return toWorkItem(matches[0]);
   },
 
   async getWorkItemByKey(input): Promise<PmWorkItemLocal | null> {

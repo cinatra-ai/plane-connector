@@ -11,6 +11,10 @@ import {
   planeWorkItemsListHandler,
   WorkItemCreateToolSchema,
   WorkItemsListSchema,
+  planeWorkItemCommentAddHandler,
+  planeWorkItemCloseHandler,
+  WorkItemCommentAddSchema,
+  WorkItemCloseSchema,
 } from "./handlers";
 
 const EmptySchema = z.object({});
@@ -120,6 +124,35 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       outward: "none",
     },
     async (raw) => planeWorkItemsListHandler(raw),
+  );
+
+  // cinatra#6303: comment and close. Each changes an item in Plane, which the
+  // project's people see, so each states `outward: {}` (free text, no stored
+  // Cinatra item, so no subject). Each addresses the item only by an exact
+  // natural-key match; the registered schema is `.loose()` and the handler's
+  // strict check refuses unknown fields.
+  server.registerTool(
+    "plane_work_item_comment_add",
+    {
+      title: "plane_work_item_comment_add",
+      description:
+        "Add a plain-text comment to the work item with this `naturalKey` in the configured Plane project. The text is not read as HTML. An unknown or ambiguous key is refused before any write.",
+      inputSchema: WorkItemCommentAddSchema.loose(),
+      outward: {},
+    },
+    async (raw) => planeWorkItemCommentAddHandler(raw),
+  );
+
+  server.registerTool(
+    "plane_work_item_close",
+    {
+      title: "plane_work_item_close",
+      description:
+        "Close the work item with this `naturalKey` in the configured Plane project, as `done` (the default) or `cancelled`. An unknown or ambiguous key is refused before any write.",
+      inputSchema: WorkItemCloseSchema.loose(),
+      outward: {},
+    },
+    async (raw) => planeWorkItemCloseHandler(raw),
   );
 }
 

@@ -19,6 +19,8 @@ import {
   planeWorkStore,
   PlaneWorkStoreError,
   keyFitsMetaBlock,
+  textToHtml,
+  type PmWorkItemLocal,
 } from "../plane-work-store";
 
 type PlaneStatusResult = {
@@ -235,6 +237,20 @@ function parseCreateInput(
 
 export const WorkItemsListSchema = z.object({}).strict();
 
+export const WorkItemCommentAddSchema = z
+  .object({
+    naturalKey: NaturalKey,
+    body: z.string().min(1).max(20000),
+  })
+  .strict();
+
+export const WorkItemCloseSchema = z
+  .object({
+    naturalKey: NaturalKey,
+    status: z.enum(["done", "cancelled"]).optional(),
+  })
+  .strict();
+
 export type PlaneToolResult = {
   content: Array<{ type: "text"; text: string }>;
   structuredContent: Record<string, unknown>;
@@ -306,6 +322,32 @@ async function oneAtATimePerKey<T>(slot: string, run: () => Promise<T>): Promise
   }
 }
 
+/** The lock slot of a natural key in the pinned configuration's project. */
+function keySlot(
+  config: { baseUrl: string; workspaceSlug: string; projectId: string },
+  naturalKey: string,
+): string {
+  return `${config.baseUrl}\u0000${config.workspaceSlug}\u0000${config.projectId}\u0000${naturalKey}`;
+}
+
+/** The one item whose derived key equals the requested key, or a refusal.
+ *  An unknown key is `not_found`; an ambiguous key the store refuses as
+ *  `conflict`. Both come before any write. */
+async function exactItemForKey(
+  naturalKey: string,
+): Promise<{ item: PmWorkItemLocal } | { refused: PlaneToolResult }> {
+  const item = await planeWorkStore.getWorkItemByExactKey({ naturalKey });
+  if (!item) {
+    return {
+      refused: toolRefusal(
+        "not_found",
+        `no work item with the natural key "${naturalKey}" in the configured Plane project`,
+      ),
+    };
+  }
+  return { item };
+}
+
 /** Create the item for a natural key. An existing item with that key is
  *  returned unchanged (`created: false`); nothing is written over it. */
 export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToolResult> {
@@ -317,7 +359,7 @@ export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToo
   return storeCall(() =>
     withPinnedPlaneInstance((config) =>
       oneAtATimePerKey(
-        `${config.baseUrl}\u0000${config.workspaceSlug}\u0000${config.projectId}\u0000${input.naturalKey}`,
+        keySlot(config, input.naturalKey),
         async () => {
           const result = await planeWorkStore.createWorkItemIfAbsent({
             item: {
@@ -344,5 +386,66 @@ export async function planeWorkItemsListHandler(raw: unknown): Promise<PlaneTool
   if ("refused" in parsed) return parsed.refused;
   return storeCall(() =>
     withPinnedPlaneInstance(async () => toolOk({ items: await planeWorkStore.listWorkItems() })),
+  );
+}
+
+/** Add a plain-text comment to the item with this natural key (cinatra#6303).
+ *  The text is HTML-escaped, one paragraph per line, before it becomes the
+ *  comment's HTML. The text Plane returns must equal the text sent, with each
+ *  run of white space read as one space and the ends trimmed; otherwise the
+ *  call is refused as `write_verification`. The comment is returned as Plane
+ *  stored it. */
+export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<PlaneToolResult> {
+  const parsed = parseToolInput(WorkItemCommentAddSchema, raw);
+  if ("refused" in parsed) return parsed.refused;
+  const input = parsed.input;
+  return storeCall(() =>
+    withPinnedPlaneInstance((config) =>
+      oneAtATimePerKey(keySlot(config, input.naturalKey), async () => {
+        const found = await exactItemForKey(input.naturalKey);
+        if ("refused" in found) return found.refused;
+        const html = textToHtml(input.body);
+        const comment = await planeWorkStore.addComment({ id: found.item.id, body: html });
+        // Plane returns the comment's plain text, or without it the HTML sent.
+        const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
+        if (comment.body !== html.trim() && collapse(comment.body) !== collapse(input.body)) {
+          return toolRefusal(
+            "write_verification",
+            `comment ${comment.id} was added, but the text Plane returned differs from the text sent`,
+          );
+        }
+        return toolOk({ naturalKey: input.naturalKey, comment });
+      }),
+    ),
+  );
+}
+
+/** Close the item with this natural key as done (the default) or cancelled
+ *  (cinatra#6303). The expected version comes from the item's detail read,
+ *  the representation the store's update compares against. */
+export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneToolResult> {
+  const parsed = parseToolInput(WorkItemCloseSchema, raw);
+  if ("refused" in parsed) return parsed.refused;
+  const input = parsed.input;
+  return storeCall(() =>
+    withPinnedPlaneInstance((config) =>
+      oneAtATimePerKey(keySlot(config, input.naturalKey), async () => {
+        const found = await exactItemForKey(input.naturalKey);
+        if ("refused" in found) return found.refused;
+        const current = await planeWorkStore.getWorkItem({ id: found.item.id });
+        if (!current) {
+          return toolRefusal(
+            "not_found",
+            `the work item with the natural key "${input.naturalKey}" no longer exists`,
+          );
+        }
+        const item = await planeWorkStore.closeWorkItem({
+          id: current.id,
+          status: input.status ?? "done",
+          expectedVersion: current.version,
+        });
+        return toolOk({ item });
+      }),
+    ),
   );
 }

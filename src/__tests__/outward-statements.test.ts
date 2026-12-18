@@ -30,7 +30,7 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
     return "outward" in config ? config.outward : UNSTATED;
   }
 
-  it("states exactly: none on the reads, outward on the work-item create", () => {
+  it("states exactly: none on the reads, outward on the work-item writes", () => {
     const stated = Object.fromEntries(
       [...registeredConfigs()].map(([name, config]) => [name, statement(config)]),
     );
@@ -40,6 +40,8 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
       plane_projects_list: "none",
       plane_work_item_create: {},
       plane_work_items_list: "none",
+      plane_work_item_comment_add: {},
+      plane_work_item_close: {},
     });
   });
 
@@ -55,8 +57,10 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
     }
   });
 
-  it("states outward with no subject on the work-item create (free text, no stored item)", () => {
-    expect(registeredConfigs().get("plane_work_item_create")?.outward).toEqual({});
+  it("states outward with no subject on each work-item write (free text, no stored item)", () => {
+    for (const name of ["plane_work_item_create", "plane_work_item_comment_add", "plane_work_item_close"]) {
+      expect(registeredConfigs().get(name)?.outward).toEqual({});
+    }
   });
 
   it("declares the create tool, and only it, as a publishing step (cinatra#6285)", () => {
