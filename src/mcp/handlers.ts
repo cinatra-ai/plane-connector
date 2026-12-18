@@ -237,12 +237,23 @@ function parseCreateInput(
 
 export const WorkItemsListSchema = z.object({}).strict();
 
-export const WorkItemCommentAddSchema = z
-  .object({
-    naturalKey: NaturalKey,
-    body: z.string().min(1).max(20000),
-  })
-  .strict();
+/** The comment fields the tool registers: the server checks these types. */
+const WorkItemCommentAddFields = z.object({
+  naturalKey: NaturalKey,
+  body: z.string().min(1).max(20000),
+});
+
+/** The registered comment schema: unknown fields and a blank body reach the
+ *  handler, whose strict check refuses them as `validation`. */
+export const WorkItemCommentAddToolSchema = WorkItemCommentAddFields.loose();
+
+/** The handler's strict comment check: also refuses a body of white space only. */
+export const WorkItemCommentAddSchema = WorkItemCommentAddFields.extend({
+  body: WorkItemCommentAddFields.shape.body.refine(
+    (body) => body.trim().length > 0,
+    "may not be white space only",
+  ),
+}).strict();
 
 export const WorkItemCloseSchema = z
   .object({
@@ -422,7 +433,7 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
 
 /** Close the item with this natural key as done (the default) or cancelled
  *  (cinatra#6303). The expected version comes from the item's detail read,
- *  the representation the store's update compares against. */
+ *  the representation the store compares against. Only the status changes. */
 export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseToolInput(WorkItemCloseSchema, raw);
   if ("refused" in parsed) return parsed.refused;
@@ -439,7 +450,9 @@ export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneTool
             `the work item with the natural key "${input.naturalKey}" no longer exists`,
           );
         }
-        const item = await planeWorkStore.closeWorkItem({
+        // Only the status changes: no title, dates, assignees or rich text
+        // are sent (closeWorkItemStateOnly).
+        const item = await planeWorkStore.closeWorkItemStateOnly({
           id: current.id,
           status: input.status ?? "done",
           expectedVersion: current.version,

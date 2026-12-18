@@ -13,7 +13,7 @@ import {
   WorkItemsListSchema,
   planeWorkItemCommentAddHandler,
   planeWorkItemCloseHandler,
-  WorkItemCommentAddSchema,
+  WorkItemCommentAddToolSchema,
   WorkItemCloseSchema,
 } from "./handlers";
 
@@ -137,7 +137,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_work_item_comment_add",
       description:
         "Add a plain-text comment to the work item with this `naturalKey` in the configured Plane project. The text is not read as HTML. An unknown or ambiguous key is refused before any write.",
-      inputSchema: WorkItemCommentAddSchema.loose(),
+      inputSchema: WorkItemCommentAddToolSchema,
       outward: {},
     },
     async (raw) => planeWorkItemCommentAddHandler(raw),

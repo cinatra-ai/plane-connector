@@ -972,8 +972,11 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
     });
 
     // cinatra#6303: comment and close, through their registration.
+    const richHtml = (status: string) =>
+      `<h2>Plan</h2><p><strong>Bold</strong> text a person wrote</p><p>[cinatra-work-store]</p><p>status: ${status}</p><p>deps: proj1/a|proj1/b</p><p>[/cinatra-work-store]</p>`;
     const own = (status: string, extra: Record<string, unknown> = {}) => ({
       ...rawItem({ id: "wi-1", key: "proj1/build", status, title: "Build the thing" }),
+      description_html: richHtml(status),
       ...extra,
     });
     const foreign = {
@@ -1068,6 +1071,38 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       expect(methods()).toEqual(["GET", "GET", "GET", "PATCH", "GET"]);
       expect(fetchMock.mock.calls[3][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/`);
       everyCallInProject();
+    });
+
+    it("plane_work_item_close: changes only the status inside the stored HTML; no title, dates, assignees or rewritten rich text are sent", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
+        .mockResolvedValueOnce(jsonResponse(200, own("cancelled")));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build", status: "cancelled" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(out.result.structuredContent.item).toMatchObject({ id: "wi-1", status: "cancelled" });
+      const [, init] = fetchMock.mock.calls[3];
+      expect(init.method).toBe("PATCH");
+      expect(JSON.parse(init.body as string)).toEqual({ description_html: richHtml("cancelled") });
+    });
+
+    it("plane_work_item_close: an item whose stored HTML holds no metadata block is refused as conflict, not rewritten", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress", { description_html: "<p>Only rich text</p>" })))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress", { description_html: "<p>Only rich text</p>" })));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build" });
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("conflict");
+      expect(methods().every((m) => m === "GET")).toBe(true);
+    });
+
+    it("plane_work_item_comment_add: a body of white space only is a validation refusal, no Plane call", async () => {
+      const out = await call("plane_work_item_comment_add", { naturalKey: "proj1/build", body: "  \n\t " });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("validation");
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it("plane_work_item_close: an item changed between its detail read and the update is refused as conflict, no write", async () => {

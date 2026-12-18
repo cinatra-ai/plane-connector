@@ -130,6 +130,11 @@ interface PlaneWorkStoreImpl {
     status?: "done" | "cancelled";
     expectedVersion?: string;
   }): Promise<PmWorkItemLocal>;
+  closeWorkItemStateOnly(input: {
+    id: string;
+    status: "done" | "cancelled";
+    expectedVersion?: string;
+  }): Promise<PmWorkItemLocal>;
   addComment(input: { id: string; body: string }): Promise<PmWorkItemCommentLocal>;
   listComments(input: { id: string }): Promise<PmWorkItemCommentLocal[]>;
 }
@@ -830,6 +835,51 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     }
     const desired = applyPatch(currentItem, input.patch);
     return patchToDraft(input.id, desired);
+  },
+
+  async closeWorkItemStateOnly(input): Promise<PmWorkItemLocal> {
+    // cinatra#6303: change ONLY the status. The status lives in the fenced
+    // metadata block inside the stored `description_html`, so the stored HTML is
+    // kept as it is and only the `status:` value inside the LAST block is
+    // replaced. Title, dates, assignees and the rich text a person wrote are not
+    // sent. An item whose stored HTML holds no such block is refused (conflict)
+    // rather than rewritten from its plain-text form.
+    const raw = await getRawById(input.id);
+    if (!raw) {
+      throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
+    }
+    const current = toWorkItem(raw);
+    if (input.expectedVersion !== undefined && input.expectedVersion !== current.version) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `version conflict for work item ${input.id}: expected "${input.expectedVersion}", live "${current.version}"`,
+      );
+    }
+    const html = raw.description_html ?? "";
+    const open = html.lastIndexOf(META_OPEN);
+    const close = open === -1 ? -1 : html.indexOf(META_CLOSE, open);
+    const block = open === -1 || close === -1 ? "" : html.slice(open, close);
+    const statusInBlock = /status:(?:\s|&nbsp;)*[a-z_]+/i;
+    if (!statusInBlock.test(block)) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `work item ${input.id} has no metadata block in its stored HTML whose status can be changed in place`,
+      );
+    }
+    const nextHtml =
+      html.slice(0, open) + block.replace(statusInBlock, `status: ${input.status}`) + html.slice(close);
+    await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, {
+      description_html: nextHtml,
+    });
+    const back = await getRawById(input.id);
+    const landed = back ? toWorkItem(back) : null;
+    if (!landed || landed.status !== input.status || landed.naturalKey !== current.naturalKey) {
+      throw new PlaneWorkStoreError(
+        "write_verification",
+        `Plane did not persist status "${input.status}" for work item ${input.id}`,
+      );
+    }
+    return landed;
   },
 
   async closeWorkItem(input): Promise<PmWorkItemLocal> {
