@@ -113,6 +113,9 @@ type PmWorkStoreErrorCodeLocal =
 interface PlaneWorkStoreImpl {
   providerId: string;
   createWorkItem(input: { item: PmWorkItemDraftLocal }): Promise<PmWorkItemLocal>;
+  createWorkItemIfAbsent(input: {
+    item: PmWorkItemDraftLocal;
+  }): Promise<{ item: PmWorkItemLocal; created: boolean }>;
   getWorkItemByKey(input: { naturalKey: string }): Promise<PmWorkItemLocal | null>;
   getWorkItem(input: { id: string }): Promise<PmWorkItemLocal | null>;
   listWorkItems(): Promise<PmWorkItemLocal[]>;
@@ -338,14 +341,28 @@ function parseMetaStatus(blockText: string): PmWorkItemStatusLocal | null {
     : null;
 }
 
+/** The labels of the metadata block's fields. The parsers below find a field
+ *  by its label anywhere in the block, so a key that contains one of them
+ *  cannot be carried in the block and read back (cinatra#6285). */
+const META_DEPS_LABEL = "deps:";
+const META_STATUS_LABEL = "status:";
+
+/** Whether a natural key can be carried in the metadata block's deps list and
+ *  read back as it was: it contains no field label (any letter case) and no
+ *  `|`, the list separator. */
+export function keyFitsMetaBlock(key: string): boolean {
+  const lower = key.toLowerCase();
+  return !lower.includes(META_DEPS_LABEL) && !lower.includes(META_STATUS_LABEL) && !key.includes("|");
+}
+
 /** Parse the deps list from the metadata block (bounded by the `deps:` label to
  *  the next known label or the block end); [] when absent/empty. */
 function parseMetaDeps(blockText: string): string[] {
-  const idx = blockText.indexOf("deps:");
+  const idx = blockText.indexOf(META_DEPS_LABEL);
   if (idx === -1) return [];
-  const after = blockText.slice(idx + "deps:".length);
+  const after = blockText.slice(idx + META_DEPS_LABEL.length);
   // Bound the value: stop at the next known label (`status:`) if it trails deps.
-  const stop = after.indexOf("status:");
+  const stop = after.indexOf(META_STATUS_LABEL);
   const value = (stop === -1 ? after : after.slice(0, stop)).trim();
   if (!value) return [];
   return value
@@ -566,6 +583,19 @@ async function findRawByKey(naturalKey: string): Promise<PlaneWorkItem | null> {
   return matches.reduce((min, w) => (w.id < min.id ? w : min));
 }
 
+// ── EXACT natural-key find for create-only (cinatra#6285) ──────────────────
+// The search admits any title that CONTAINS the marker, and the key of an item
+// is derived from its FIRST marker. Only an item whose derived key equals the
+// requested key is that key's item; a title that merely contains this key's
+// marker (after another key's marker, or twice beside another) is not.
+async function findRawByExactKey(naturalKey: string): Promise<PlaneWorkItem | null> {
+  const matches = (await listAllByMarker(markerFor(naturalKey))).filter(
+    (w) => naturalKeyFromName(w.name) === naturalKey,
+  );
+  if (matches.length === 0) return null;
+  return matches.reduce((min, w) => (w.id < min.id ? w : min));
+}
+
 // ── read-after-write assertion (the MACHINE-CRITICAL fields, exact) ─────────
 function assertLanded(sent: PmWorkItemDraftLocal, landed: PmWorkItemLocal): void {
   const problems: string[] = [];
@@ -714,6 +744,28 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       throw new PlaneWorkStoreError("write_verification", "Plane CREATE work-item returned no id");
     }
     return readBackAndAssert(created.id, draft);
+  },
+
+  async createWorkItemIfAbsent(input): Promise<{ item: PmWorkItemLocal; created: boolean }> {
+    // CREATE-ONLY (cinatra#6285): a strict find of the item whose key IS this key
+    // (see findRawByExactKey); an item found is returned UNCHANGED
+    // (created: false) and never patched, so a caller that only creates never
+    // overwrites another writer's item.
+    const draft = input.item;
+    assertNoReservedTokens(draft);
+    const calStart = toCalendarDate(draft.startDate ?? null);
+    const calDue = toCalendarDate(draft.dueDate ?? null);
+    const existing = await findRawByExactKey(draft.naturalKey);
+    if (existing) return { item: toWorkItem(existing), created: false };
+    const created = await rest<PlaneWorkItem>(
+      "POST",
+      `/work-items/`,
+      workItemWriteBody(draft, calStart, calDue, { clearNulls: false }),
+    );
+    if (!created || !created.id) {
+      throw new PlaneWorkStoreError("write_verification", "Plane CREATE work-item returned no id");
+    }
+    return { item: await readBackAndAssert(created.id, draft), created: true };
   },
 
   async getWorkItemByKey(input): Promise<PmWorkItemLocal | null> {

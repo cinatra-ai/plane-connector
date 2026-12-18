@@ -30,7 +30,7 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
     return "outward" in config ? config.outward : UNSTATED;
   }
 
-  it("states exactly: none on all three tools", () => {
+  it("states exactly: none on the reads, outward on the work-item create", () => {
     const stated = Object.fromEntries(
       [...registeredConfigs()].map(([name, config]) => [name, statement(config)]),
     );
@@ -38,13 +38,30 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
       plane_status: "none",
       plane_instances_list: "none",
       plane_projects_list: "none",
+      plane_work_item_create: {},
+      plane_work_items_list: "none",
     });
   });
 
-  it("states the exact text \"none\" on each tool, not another value", () => {
+  it("states the exact text \"none\" on each reading tool, not another value", () => {
     const configs = registeredConfigs();
-    for (const name of ["plane_status", "plane_instances_list", "plane_projects_list"]) {
+    for (const name of [
+      "plane_status",
+      "plane_instances_list",
+      "plane_projects_list",
+      "plane_work_items_list",
+    ]) {
       expect(configs.get(name)?.outward).toBe("none");
+    }
+  });
+
+  it("states outward with no subject on the work-item create (free text, no stored item)", () => {
+    expect(registeredConfigs().get("plane_work_item_create")?.outward).toEqual({});
+  });
+
+  it("uses only the connector's declared prefix for every tool name", () => {
+    for (const name of registeredConfigs().keys()) {
+      expect(name.startsWith("plane_")).toBe(true);
     }
   });
 
