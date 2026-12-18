@@ -341,14 +341,28 @@ function parseMetaStatus(blockText: string): PmWorkItemStatusLocal | null {
     : null;
 }
 
+/** The labels of the metadata block's fields. The parsers below find a field
+ *  by its label anywhere in the block, so a key that contains one of them
+ *  cannot be carried in the block and read back (cinatra#6285). */
+const META_DEPS_LABEL = "deps:";
+const META_STATUS_LABEL = "status:";
+
+/** Whether a natural key can be carried in the metadata block's deps list and
+ *  read back as it was: it contains no field label (any letter case) and no
+ *  `|`, the list separator. */
+export function keyFitsMetaBlock(key: string): boolean {
+  const lower = key.toLowerCase();
+  return !lower.includes(META_DEPS_LABEL) && !lower.includes(META_STATUS_LABEL) && !key.includes("|");
+}
+
 /** Parse the deps list from the metadata block (bounded by the `deps:` label to
  *  the next known label or the block end); [] when absent/empty. */
 function parseMetaDeps(blockText: string): string[] {
-  const idx = blockText.indexOf("deps:");
+  const idx = blockText.indexOf(META_DEPS_LABEL);
   if (idx === -1) return [];
-  const after = blockText.slice(idx + "deps:".length);
+  const after = blockText.slice(idx + META_DEPS_LABEL.length);
   // Bound the value: stop at the next known label (`status:`) if it trails deps.
-  const stop = after.indexOf("status:");
+  const stop = after.indexOf(META_STATUS_LABEL);
   const value = (stop === -1 ? after : after.slice(0, stop)).trim();
   if (!value) return [];
   return value

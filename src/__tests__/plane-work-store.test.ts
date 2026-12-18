@@ -828,6 +828,38 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it("refuses a key or a dependency the metadata block cannot carry back (a field label such as status:), before any Plane call", async () => {
+      for (const input of [
+        { naturalKey: "status:blocked", title: "T" },
+        { naturalKey: "k1", title: "T", dependsOn: ["status:blocked"] },
+        { naturalKey: "k1", title: "T", dependsOn: ["proj1/deps:x"] },
+        { naturalKey: "k1", title: "T", dependsOn: ["Status:done"] },
+      ]) {
+        expect(refusalCode(await planeWorkItemCreateHandler(input))).toBe("validation");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("reads the configuration once per call: a project change during the call does not move its lookup, create or read-back", async () => {
+      let loads = 0;
+      registerPlaneConnector({
+        ...buildDeps(),
+        loadInstanceConfig: async () => {
+          loads++;
+          return loads === 1 ? INSTANCE : { ...INSTANCE, projectId: "00000000-0000-4000-8000-000000000002" };
+        },
+      });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "wi-1" }))
+        .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", title: "Build the thing", status: "todo" })));
+      const result = await planeWorkItemCreateHandler({ naturalKey: "proj1/build", title: "Build the thing" });
+      expect(result.isError).toBeUndefined();
+      expect(methods()).toEqual(["GET", "POST", "GET"]);
+      everyCallInProject();
+      expect(loads).toBe(1);
+    });
+
     it("refuses an unknown field, a project or workspace field, and a bad key or date, with no Plane call", async () => {
       for (const input of [
         { naturalKey: "k1", title: "T", extra: 1 },

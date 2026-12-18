@@ -9,10 +9,16 @@ import "server-only";
 import { z } from "zod";
 
 import { getPlaneDeps } from "../deps";
-import { planeRest, PlaneRestError, PlaneConfigError } from "../plane-rest-call";
+import {
+  planeRest,
+  PlaneRestError,
+  PlaneConfigError,
+  withPinnedPlaneInstance,
+} from "../plane-rest-call";
 import {
   planeWorkStore,
   PlaneWorkStoreError,
+  keyFitsMetaBlock,
 } from "../plane-work-store";
 
 type PlaneStatusResult = {
@@ -155,7 +161,8 @@ const NaturalKey = z
   .min(1)
   .max(200)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, "letters, digits and . _ : / - only")
-  .refine((key) => key === key.trim() && !/[\r\n]/.test(key), "no leading or trailing white space or line break");
+  .refine((key) => key === key.trim() && !/[\r\n]/.test(key), "no leading or trailing white space or line break")
+  .refine(keyFitsMetaBlock, "may not contain a metadata label (status:, deps:)");
 
 const CalendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD");
 
@@ -218,6 +225,7 @@ async function storeCall(run: () => Promise<PlaneToolResult>): Promise<PlaneTool
     return await run();
   } catch (err) {
     if (err instanceof PlaneWorkStoreError) return toolRefusal(err.code, err.message);
+    if (err instanceof PlaneConfigError) return toolRefusal("config", err.message);
     throw err;
   }
 }
@@ -229,17 +237,7 @@ async function storeCall(run: () => Promise<PlaneToolResult>): Promise<PlaneTool
 // are not serialized, and can still make two items for one key.
 const keyTails = new Map<string, Promise<void>>();
 
-async function projectScope(): Promise<string> {
-  try {
-    const config = await getPlaneDeps().loadInstanceConfig();
-    return config ? `${config.baseUrl}\u0000${config.workspaceSlug}\u0000${config.projectId}` : "";
-  } catch {
-    return "";
-  }
-}
-
-async function oneAtATimePerKey<T>(naturalKey: string, run: () => Promise<T>): Promise<T> {
-  const slot = `${await projectScope()}\u0000${naturalKey}`;
+async function oneAtATimePerKey<T>(slot: string, run: () => Promise<T>): Promise<T> {
   const previous = keyTails.get(slot) ?? Promise.resolve();
   let release: () => void = () => {};
   const done = new Promise<void>((resolve) => {
@@ -262,22 +260,29 @@ export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToo
   const parsed = parseToolInput(WorkItemCreateSchema, raw);
   if ("refused" in parsed) return parsed.refused;
   const input = parsed.input;
+  // The configuration is read once for the whole call: the lock's project and
+  // the store's lookup, create and read-back all use that snapshot.
   return storeCall(() =>
-    oneAtATimePerKey(input.naturalKey, async () => {
-      const result = await planeWorkStore.createWorkItemIfAbsent({
-        item: {
-          naturalKey: input.naturalKey,
-          title: input.title,
-          body: input.body ?? null,
-          status: input.status ?? "todo",
-          startDate: input.startDate ?? null,
-          dueDate: input.dueDate ?? null,
-          assigneeIds: input.assigneeIds ?? [],
-          dependsOn: input.dependsOn ?? [],
+    withPinnedPlaneInstance((config) =>
+      oneAtATimePerKey(
+        `${config.baseUrl}\u0000${config.workspaceSlug}\u0000${config.projectId}\u0000${input.naturalKey}`,
+        async () => {
+          const result = await planeWorkStore.createWorkItemIfAbsent({
+            item: {
+              naturalKey: input.naturalKey,
+              title: input.title,
+              body: input.body ?? null,
+              status: input.status ?? "todo",
+              startDate: input.startDate ?? null,
+              dueDate: input.dueDate ?? null,
+              assigneeIds: input.assigneeIds ?? [],
+              dependsOn: input.dependsOn ?? [],
+            },
+          });
+          return toolOk({ created: result.created, item: result.item });
         },
-      });
-      return toolOk({ created: result.created, item: result.item });
-    }),
+      ),
+    ),
   );
 }
 
@@ -285,5 +290,7 @@ export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToo
 export async function planeWorkItemsListHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseToolInput(WorkItemsListSchema, raw);
   if ("refused" in parsed) return parsed.refused;
-  return storeCall(async () => toolOk({ items: await planeWorkStore.listWorkItems() }));
+  return storeCall(() =>
+    withPinnedPlaneInstance(async () => toolOk({ items: await planeWorkStore.listWorkItems() })),
+  );
 }
