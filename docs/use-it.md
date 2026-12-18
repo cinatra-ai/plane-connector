@@ -67,5 +67,9 @@ The connector exposes MCP primitives you can call to inspect the connection:
 - `plane_instances_list` — list the configured Plane instances.
 - `plane_projects_list` — list the projects visible to your token.
 
+Agents can also create and list the items of the configured project through
+`plane_work_item_create` and `plane_work_items_list`. See
+[advanced & reference](./advanced-and-reference.md#mcp-primitives).
+
 For configuration and the permission model, see
 [settings & permissions](./settings-and-permissions.md).

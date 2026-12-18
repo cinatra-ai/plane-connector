@@ -113,6 +113,9 @@ type PmWorkStoreErrorCodeLocal =
 interface PlaneWorkStoreImpl {
   providerId: string;
   createWorkItem(input: { item: PmWorkItemDraftLocal }): Promise<PmWorkItemLocal>;
+  createWorkItemIfAbsent(input: {
+    item: PmWorkItemDraftLocal;
+  }): Promise<{ item: PmWorkItemLocal; created: boolean }>;
   getWorkItemByKey(input: { naturalKey: string }): Promise<PmWorkItemLocal | null>;
   getWorkItem(input: { id: string }): Promise<PmWorkItemLocal | null>;
   listWorkItems(): Promise<PmWorkItemLocal[]>;
@@ -566,6 +569,19 @@ async function findRawByKey(naturalKey: string): Promise<PlaneWorkItem | null> {
   return matches.reduce((min, w) => (w.id < min.id ? w : min));
 }
 
+// ── EXACT natural-key find for create-only (cinatra#6285) ──────────────────
+// The search admits any title that CONTAINS the marker, and the key of an item
+// is derived from its FIRST marker. Only an item whose derived key equals the
+// requested key is that key's item; a title that merely contains this key's
+// marker (after another key's marker, or twice beside another) is not.
+async function findRawByExactKey(naturalKey: string): Promise<PlaneWorkItem | null> {
+  const matches = (await listAllByMarker(markerFor(naturalKey))).filter(
+    (w) => naturalKeyFromName(w.name) === naturalKey,
+  );
+  if (matches.length === 0) return null;
+  return matches.reduce((min, w) => (w.id < min.id ? w : min));
+}
+
 // ── read-after-write assertion (the MACHINE-CRITICAL fields, exact) ─────────
 function assertLanded(sent: PmWorkItemDraftLocal, landed: PmWorkItemLocal): void {
   const problems: string[] = [];
@@ -714,6 +730,28 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       throw new PlaneWorkStoreError("write_verification", "Plane CREATE work-item returned no id");
     }
     return readBackAndAssert(created.id, draft);
+  },
+
+  async createWorkItemIfAbsent(input): Promise<{ item: PmWorkItemLocal; created: boolean }> {
+    // CREATE-ONLY (cinatra#6285): a strict find of the item whose key IS this key
+    // (see findRawByExactKey); an item found is returned UNCHANGED
+    // (created: false) and never patched, so a caller that only creates never
+    // overwrites another writer's item.
+    const draft = input.item;
+    assertNoReservedTokens(draft);
+    const calStart = toCalendarDate(draft.startDate ?? null);
+    const calDue = toCalendarDate(draft.dueDate ?? null);
+    const existing = await findRawByExactKey(draft.naturalKey);
+    if (existing) return { item: toWorkItem(existing), created: false };
+    const created = await rest<PlaneWorkItem>(
+      "POST",
+      `/work-items/`,
+      workItemWriteBody(draft, calStart, calDue, { clearNulls: false }),
+    );
+    if (!created || !created.id) {
+      throw new PlaneWorkStoreError("write_verification", "Plane CREATE work-item returned no id");
+    }
+    return { item: await readBackAndAssert(created.id, draft), created: true };
   },
 
   async getWorkItemByKey(input): Promise<PmWorkItemLocal | null> {
