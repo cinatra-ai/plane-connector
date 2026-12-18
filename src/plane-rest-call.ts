@@ -71,7 +71,14 @@ async function resolveInstance(): Promise<ResolvedPlaneInstance> {
   const pinned = pinnedInstance.getStore();
   if (pinned) return pinned;
   const deps = getPlaneDeps();
-  const config = await deps.loadInstanceConfig();
+  let config: PlaneInstanceConfig | null;
+  try {
+    config = await deps.loadInstanceConfig();
+  } catch (err) {
+    throw new PlaneConfigError(
+      `Plane instance configuration could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   if (!config) {
     throw new PlaneConfigError(
       "Plane instance not configured — connect a Plane workspace + project via the connector setup page first.",

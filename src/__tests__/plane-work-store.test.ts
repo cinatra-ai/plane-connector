@@ -21,6 +21,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planeWorkStore, PlaneWorkStoreError } from "../plane-work-store";
 import { planeWorkItemCreateHandler, planeWorkItemsListHandler } from "../mcp/handlers";
+import { registerPlaneConnectorPrimitives } from "../mcp/module";
 import {
   registerPlaneConnector,
   _resetPlaneDepsForTests,
@@ -874,6 +875,73 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       ]) {
         expect(refusalCode(await planeWorkItemCreateHandler(input))).toBe("validation");
       }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("through the registered tools (schema first, then the callback, as the MCP server runs them)", () => {
+    type Registered = {
+      config: { inputSchema: { "~standard": { validate: (v: unknown) => unknown } } };
+      callback: (args: unknown) => Promise<{ isError?: boolean; structuredContent: Record<string, unknown> }>;
+    };
+    function registered(): Map<string, Registered> {
+      const tools = new Map<string, Registered>();
+      const server = {
+        registerTool: (name: string, config: Registered["config"], callback: Registered["callback"]) => {
+          tools.set(name, { config, callback });
+        },
+      } as unknown as Parameters<typeof registerPlaneConnectorPrimitives>[0];
+      registerPlaneConnectorPrimitives(server);
+      return tools;
+    }
+    /** The server validates the arguments with the registered schema; a schema
+     *  failure is the server's own invalid-arguments error, not a tool result. */
+    async function call(name: string, args: unknown) {
+      const tool = registered().get(name)!;
+      const checked = (await tool.config.inputSchema["~standard"].validate(args)) as {
+        value?: unknown;
+        issues?: unknown[];
+      };
+      if (checked.issues) return { serverRejected: true as const };
+      return { serverRejected: false as const, result: await tool.callback(checked.value) };
+    }
+
+    it("an unknown field reaches the create tool and comes back as its structured validation refusal", async () => {
+      const out = await call("plane_work_item_create", { naturalKey: "k1", title: "T", projectId: "other" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("validation");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("an unknown field reaches the list tool and comes back as its structured validation refusal", async () => {
+      const out = await call("plane_work_items_list", { projectId: "other" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(refusalCode(out.result)).toBe("validation");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("a valid create runs through the registration", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "wi-1" }))
+        .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", title: "Build the thing", status: "todo" })));
+      const out = await call("plane_work_item_create", { naturalKey: "proj1/build", title: "Build the thing" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) expect(out.result.structuredContent.created).toBe(true);
+      expect(methods()).toEqual(["GET", "POST", "GET"]);
+    });
+  });
+
+  describe("a configuration that cannot be read", () => {
+    it("is a config refusal of both tools, with no Plane call", async () => {
+      registerPlaneConnector({
+        ...buildDeps(),
+        loadInstanceConfig: async () => {
+          throw new Error("store unavailable");
+        },
+      });
+      expect(refusalCode(await planeWorkItemCreateHandler({ naturalKey: "k1", title: "T" }))).toBe("config");
+      expect(refusalCode(await planeWorkItemsListHandler({}))).toBe("config");
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });

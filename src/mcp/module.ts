@@ -83,14 +83,17 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
   // Plane, an outside system the project's people see. It takes free text and
   // no stored Cinatra item, so it names no subject. `plane_work_items_list`
   // only reads and states `outward: "none"`. The statements are written in each
-  // tool object, without a spread.
+  // tool object, without a spread. The registered input schema admits unknown
+  // fields (`.loose()`), so they reach the handler, whose strict check refuses
+  // them with a structured `validation` refusal; the declared fields are still
+  // checked against their types before the handler runs.
   server.registerTool(
     "plane_work_item_create",
     {
       title: "plane_work_item_create",
       description:
         "Create a work item in the configured Plane project, keyed by `naturalKey`. If an item with that key already exists, it is returned unchanged with `created: false` and nothing is written. Calls for the same key run one at a time within one Cinatra process; two processes creating the same key at the same moment can still make two items.",
-      inputSchema: WorkItemCreateSchema,
+      inputSchema: WorkItemCreateSchema.loose(),
       outward: {},
     },
     async (raw) => planeWorkItemCreateHandler(raw),
@@ -102,7 +105,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_work_items_list",
       description:
         "List the work items Cinatra manages in the configured Plane project (natural key, title, status, dates, assignees, dependencies).",
-      inputSchema: WorkItemsListSchema,
+      inputSchema: WorkItemsListSchema.loose(),
       outward: "none",
     },
     async (raw) => planeWorkItemsListHandler(raw),
