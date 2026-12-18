@@ -215,8 +215,9 @@ function readDescription(raw: PlaneWorkItem): string {
  *  trimmed (so indentation survives). The fenced metadata block's own lines are
  *  already whitespace-clean and non-empty, so their on-the-wire HTML is IDENTICAL
  *  either way — only the human body gains fidelity, and the live-proven block
- *  round-trip is unchanged. */
-function textToHtml(text: string): string {
+ *  round-trip is unchanged. Exported so the comment tool sends a plain-text
+ *  comment through the same escaping (cinatra#6285). */
+export function textToHtml(text: string): string {
   return text
     .split("\n")
     .map((line) => {

@@ -93,7 +93,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
     {
       title: "plane_work_item_create",
       description:
-        "Create a work item in the configured Plane project, keyed by `naturalKey`. If an item with that key already exists, it is updated to the given fields instead (find-or-create), so a repeated call never makes a duplicate.",
+        "Create a work item in the configured Plane project, keyed by `naturalKey`. If an item with that key already exists, it is returned unchanged with `created: false` and nothing is written. Calls for the same key run one at a time within one Cinatra process; two processes creating the same key at the same moment can still make two items.",
       inputSchema: WorkItemCreateSchema,
       outward: {},
     },
@@ -117,7 +117,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
     {
       title: "plane_work_item_comment_add",
       description:
-        "Add a comment to the work item with this `naturalKey` in the configured Plane project. An unknown key is refused.",
+        "Add a plain-text comment to the work item with this `naturalKey` in the configured Plane project. The text is not read as HTML. An unknown key is refused.",
       inputSchema: WorkItemCommentAddSchema,
       outward: {},
     },

@@ -684,12 +684,56 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
     expect(result.isError).toBe(true);
     return (result.structuredContent.error as { code: string }).code;
   }
+  function methods(): string[] {
+    return fetchMock.mock.calls.map((c) => (c[1]?.method as string | undefined) ?? "GET");
+  }
   const managed = (status: string) =>
     rawItem({ id: "wi-1", key: "proj1/build", status, title: "Build the thing" });
 
+  /** A small stateful Plane: work items are stored, listed by search, read,
+   *  created and patched, each answer one macrotask later (so concurrent
+   *  calls interleave as they would over the network). */
+  function fakePlane() {
+    const items = new Map<string, Record<string, unknown>>();
+    const created: string[] = [];
+    let next = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const u = new URL(url);
+      const path = u.pathname.slice(new URL(PROJECT_BASE).pathname.length);
+      const method = init?.method ?? "GET";
+      if (path === "/work-items/" && method === "GET") {
+        const search = u.searchParams.get("search") ?? "";
+        const results = [...items.values()].filter((w) => String(w.name).includes(search));
+        return jsonResponse(200, { results, next_page_results: false });
+      }
+      if (path === "/work-items/" && method === "POST") {
+        const id = `wi-${++next}`;
+        items.set(id, { id, ...JSON.parse(String(init?.body)), updated_at: `2026-07-01T00:00:0${next}Z` });
+        created.push(id);
+        return jsonResponse(201, { id });
+      }
+      const one = path.match(/^\/work-items\/([^/]+)\/$/);
+      if (one && method === "GET") {
+        const w = items.get(one[1]);
+        return w ? jsonResponse(200, w) : jsonResponse(404, { detail: "Not found." });
+      }
+      if (one && method === "PATCH") {
+        const w = items.get(one[1]);
+        if (!w) return jsonResponse(404, { detail: "Not found." });
+        items.set(one[1], { ...w, ...JSON.parse(String(init?.body)), updated_at: "2026-07-09T00:00:00Z" });
+        return jsonResponse(200, { id: one[1] });
+      }
+      return jsonResponse(500, { detail: `unexpected ${method} ${path}` });
+    });
+    return { items, created };
+  }
+
   describe("plane_work_item_create", () => {
-    it("creates through the store's find-or-create, inside the configured project", async () => {
+    it("creates the item when its key is new, inside the configured project", async () => {
       fetchMock
+        // the tool's own lookup by key, then the store's find inside create
+        .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))
         .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))
         .mockResolvedValueOnce(jsonResponse(201, { id: "wi-1" }))
         .mockResolvedValueOnce(
@@ -703,19 +747,53 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
         dependsOn: ["proj1/plan"],
       });
       expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.created).toBe(true);
       const item = result.structuredContent.item as { id: string; naturalKey: string; status: string };
       expect(item).toMatchObject({ id: "wi-1", naturalKey: "proj1/build", status: "todo" });
-      expect(fetchMock.mock.calls[1][1].method).toBe("POST");
+      expect(methods()).toEqual(["GET", "GET", "POST", "GET"]);
+      everyCallInProject();
+    });
+
+    it("returns an existing item unchanged and writes nothing over it (no field is cleared, a closed item is not reopened)", async () => {
+      const existing = rawItem({ id: "wi-1", key: "proj1/build", title: "Build the thing", status: "done", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12", assignees: ["u-1"] });
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [existing], next_cursor: null }));
+      const result = await planeWorkItemCreateHandler({ naturalKey: "proj1/build", title: "Other title" });
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.created).toBe(false);
+      expect(result.structuredContent.item).toMatchObject({
+        id: "wi-1",
+        title: "Build the thing",
+        status: "done",
+        startDate: "2026-07-10",
+        dueDate: "2026-07-12",
+        assigneeIds: ["u-1"],
+        dependsOn: ["proj1/plan"],
+      });
+      expect(methods()).toEqual(["GET"]);
+    });
+
+    it("two concurrent creates of one new key make ONE item in this process", async () => {
+      const plane = fakePlane();
+      const [a, b] = await Promise.all([
+        planeWorkItemCreateHandler({ naturalKey: "proj1/build", title: "Build the thing" }),
+        planeWorkItemCreateHandler({ naturalKey: "proj1/build", title: "Build the thing" }),
+      ]);
+      expect(plane.created).toEqual(["wi-1"]);
+      expect([a.structuredContent.created, b.structuredContent.created].sort()).toEqual([false, true]);
+      expect((a.structuredContent.item as { id: string }).id).toBe("wi-1");
+      expect((b.structuredContent.item as { id: string }).id).toBe("wi-1");
+      expect(methods().filter((m) => m === "PATCH")).toEqual([]);
       everyCallInProject();
     });
 
     it("refuses with the store's code when the store refuses (reserved token), before any write", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }));
       const result = await planeWorkItemCreateHandler({
         naturalKey: "proj1/build",
         title: "x [cinatra-work-store] y",
       });
       expect(refusalCode(result)).toBe("validation");
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(methods().every((m) => m === "GET")).toBe(true);
     });
 
     it("refuses an unknown field, a project or workspace field, and a bad key or date, with no Plane call", async () => {
@@ -745,7 +823,7 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       const items = result.structuredContent.items as Array<{ id: string; naturalKey: string }>;
       expect(items.map((i) => i.naturalKey)).toEqual(["proj1/a"]);
       everyCallInProject();
-      expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? "GET") === "GET")).toBe(true);
+      expect(methods().every((m) => m === "GET")).toBe(true);
     });
 
     it("refuses with the store's code when Plane fails (never a truncated list)", async () => {
@@ -773,12 +851,37 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       everyCallInProject();
     });
 
+    it("sends the text as plain text: HTML-escaped, one paragraph per line", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "cm-2" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, { results: [{ id: "cm-2", comment_stripped: "<b>literal</b> & more\nline 2", created_at: "2026-07-02T00:00:00Z" }] }),
+        );
+      const result = await planeWorkItemCommentAddHandler({ naturalKey: "proj1/build", body: "<b>literal</b> & more\nline 2" });
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({
+        comment_html: "<p>&lt;b&gt;literal&lt;/b&gt; &amp; more</p><p>line 2</p>",
+      });
+      expect(result.structuredContent).toMatchObject({ comment: { id: "cm-2", body: "<b>literal</b> & more\nline 2" } });
+    });
+
+    it("refuses with write_verification when Plane returns other text than was sent", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "cm-3" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, { results: [{ id: "cm-3", comment_stripped: "literal", created_at: "2026-07-02T00:00:00Z" }] }),
+        );
+      const result = await planeWorkItemCommentAddHandler({ naturalKey: "proj1/build", body: "<b>literal</b>" });
+      expect(refusalCode(result)).toBe("write_verification");
+    });
+
     it("refuses an unknown key with not_found and writes nothing", async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }));
       const result = await planeWorkItemCommentAddHandler({ naturalKey: "proj1/nope", body: "x" });
       expect(refusalCode(result)).toBe("not_found");
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock.mock.calls[0][1]?.method ?? "GET").toBe("GET");
+      expect(methods()).toEqual(["GET"]);
     });
 
     it("refuses an unknown field, a Plane id instead of a key, and an empty body, with no Plane call", async () => {
@@ -798,29 +901,44 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
         .mockResolvedValueOnce(jsonResponse(200, managed("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, managed("in_progress")))
         .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
         .mockResolvedValueOnce(jsonResponse(200, managed("done")));
       const result = await planeWorkItemCloseHandler({ naturalKey: "proj1/build" });
       expect(result.structuredContent.item).toMatchObject({ id: "wi-1", status: "done" });
-      expect(fetchMock.mock.calls[2][1].method).toBe("PATCH");
-      expect(fetchMock.mock.calls[2][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/`);
+      expect(methods()).toEqual(["GET", "GET", "GET", "PATCH", "GET"]);
+      expect(fetchMock.mock.calls[3][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/`);
       everyCallInProject();
+    });
+
+    it("closes an unchanged item whose list row carries no timestamp but whose detail does", async () => {
+      const listRow = rawItem({ id: "wi-1", key: "proj1/build", status: "in_progress", title: "Build the thing", updated_at: "" });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [listRow], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, managed("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, managed("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
+        .mockResolvedValueOnce(jsonResponse(200, managed("done")));
+      const result = await planeWorkItemCloseHandler({ naturalKey: "proj1/build" });
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.item).toMatchObject({ id: "wi-1", status: "done" });
     });
 
     it("refuses an unknown key with not_found and writes nothing", async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }));
       expect(refusalCode(await planeWorkItemCloseHandler({ naturalKey: "proj1/nope" }))).toBe("not_found");
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(methods()).toEqual(["GET"]);
     });
 
-    it("refuses with conflict when the item changed after it was found", async () => {
+    it("refuses with conflict when the item changed between its detail read and the update", async () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, managed("in_progress")))
         .mockResolvedValueOnce(
           jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "in_progress", title: "Build the thing", updated_at: "2026-07-02T00:00:00Z" })),
         );
       expect(refusalCode(await planeWorkItemCloseHandler({ naturalKey: "proj1/build" }))).toBe("conflict");
-      expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? "GET") === "GET")).toBe(true);
+      expect(methods().every((m) => m === "GET")).toBe(true);
     });
 
     it("refuses an unknown field and a status other than done or cancelled, with no Plane call", async () => {

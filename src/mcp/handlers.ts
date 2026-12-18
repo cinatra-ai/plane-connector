@@ -13,6 +13,7 @@ import { planeRest, PlaneRestError, PlaneConfigError } from "../plane-rest-call"
 import {
   planeWorkStore,
   PlaneWorkStoreError,
+  textToHtml,
   type PmWorkItemLocal,
 } from "../plane-work-store";
 
@@ -147,7 +148,8 @@ export async function planeProjectsListHandler(): Promise<PlaneProject[]> {
 // input names a workspace, a project or a Plane id. Comment and close address an
 // item by its natural key, which the store finds only among the items it manages
 // in that project; an unknown key is refused before any write. Input objects are
-// strict: an unknown field is refused.
+// strict: an unknown field is refused. Create never writes over an existing
+// item: it returns that item unchanged.
 
 // A natural key is carried in the Plane title marker `[cinatra-work:<key>]` and
 // joined with `|` in the dependency list, so `]`, `|` and white space are kept
@@ -253,26 +255,71 @@ async function managedItemForKey(
   return { item };
 }
 
-/** Create the item for a natural key, or update the existing one (find-or-create). */
+// The store's find-then-write is not atomic: it expects one writer per project
+// at a time. No lease for that is offered to this connector, so the write tools
+// run one at a time per (configured project, natural key) inside this process.
+// Stated limit: two separate processes writing the same key at the same moment
+// are not serialized, and can still make two items for one key.
+const keyTails = new Map<string, Promise<void>>();
+
+async function projectScope(): Promise<string> {
+  try {
+    const config = await getPlaneDeps().loadInstanceConfig();
+    return config ? `${config.baseUrl}\u0000${config.workspaceSlug}\u0000${config.projectId}` : "";
+  } catch {
+    return "";
+  }
+}
+
+async function oneAtATimePerKey<T>(naturalKey: string, run: () => Promise<T>): Promise<T> {
+  const slot = `${await projectScope()}\u0000${naturalKey}`;
+  const previous = keyTails.get(slot) ?? Promise.resolve();
+  let release: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => done);
+  keyTails.set(slot, tail);
+  try {
+    await previous;
+    return await run();
+  } finally {
+    release();
+    if (keyTails.get(slot) === tail) keyTails.delete(slot);
+  }
+}
+
+/** Create the item for a natural key. An existing item with that key is
+ *  returned unchanged (`created: false`); nothing is written over it. */
 export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseToolInput(WorkItemCreateSchema, raw);
   if ("refused" in parsed) return parsed.refused;
   const input = parsed.input;
-  return storeCall(async () => {
-    const item = await planeWorkStore.createWorkItem({
-      item: {
-        naturalKey: input.naturalKey,
-        title: input.title,
-        body: input.body ?? null,
-        status: input.status ?? "todo",
-        startDate: input.startDate ?? null,
-        dueDate: input.dueDate ?? null,
-        assigneeIds: input.assigneeIds ?? [],
-        dependsOn: input.dependsOn ?? [],
-      },
-    });
-    return toolOk({ item });
-  });
+  return storeCall(() =>
+    oneAtATimePerKey(input.naturalKey, async () => {
+      const existing = await planeWorkStore.getWorkItemByKey({ naturalKey: input.naturalKey });
+      if (existing) {
+        return toolOk({
+          created: false,
+          item: existing,
+          message: `a work item with the natural key "${input.naturalKey}" already exists; it is returned unchanged`,
+        });
+      }
+      const item = await planeWorkStore.createWorkItem({
+        item: {
+          naturalKey: input.naturalKey,
+          title: input.title,
+          body: input.body ?? null,
+          status: input.status ?? "todo",
+          startDate: input.startDate ?? null,
+          dueDate: input.dueDate ?? null,
+          assigneeIds: input.assigneeIds ?? [],
+          dependsOn: input.dependsOn ?? [],
+        },
+      });
+      return toolOk({ created: true, item });
+    }),
+  );
 }
 
 /** List the items the connector manages in the configured project. */
@@ -282,17 +329,32 @@ export async function planeWorkItemsListHandler(raw: unknown): Promise<PlaneTool
   return storeCall(async () => toolOk({ items: await planeWorkStore.listWorkItems() }));
 }
 
-/** Add a comment to the managed item with this natural key. */
+/** Add a plain-text comment to the managed item with this natural key. The
+ *  text is HTML-escaped, one paragraph per line, before it becomes the
+ *  comment's HTML, and the text Plane returns is checked against it. */
 export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseToolInput(WorkItemCommentAddSchema, raw);
   if ("refused" in parsed) return parsed.refused;
   const input = parsed.input;
-  return storeCall(async () => {
-    const found = await managedItemForKey(input.naturalKey);
-    if ("refused" in found) return found.refused;
-    const comment = await planeWorkStore.addComment({ id: found.item.id, body: input.body });
-    return toolOk({ naturalKey: input.naturalKey, comment });
-  });
+  return storeCall(() =>
+    oneAtATimePerKey(input.naturalKey, async () => {
+      const found = await managedItemForKey(input.naturalKey);
+      if ("refused" in found) return found.refused;
+      const html = textToHtml(input.body);
+      const comment = await planeWorkStore.addComment({ id: found.item.id, body: html });
+      // Plane returns the comment's plain text (or, without it, the HTML sent).
+      // Line breaks may come back as other white space, so white space is not
+      // compared; every other character is.
+      const squash = (text: string) => text.replace(/\s+/g, "");
+      if (comment.body !== html.trim() && squash(comment.body) !== squash(input.body)) {
+        return toolRefusal(
+          "write_verification",
+          `comment ${comment.id} was added, but the text Plane returned differs from the text sent`,
+        );
+      }
+      return toolOk({ naturalKey: input.naturalKey, comment: { ...comment, body: input.body } });
+    }),
+  );
 }
 
 /** Close the managed item with this natural key (done, or cancelled). */
@@ -300,14 +362,25 @@ export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneTool
   const parsed = parseToolInput(WorkItemCloseSchema, raw);
   if ("refused" in parsed) return parsed.refused;
   const input = parsed.input;
-  return storeCall(async () => {
-    const found = await managedItemForKey(input.naturalKey);
-    if ("refused" in found) return found.refused;
-    const item = await planeWorkStore.closeWorkItem({
-      id: found.item.id,
-      status: input.status ?? "done",
-      expectedVersion: found.item.version,
-    });
-    return toolOk({ item });
-  });
+  return storeCall(() =>
+    oneAtATimePerKey(input.naturalKey, async () => {
+      const found = await managedItemForKey(input.naturalKey);
+      if ("refused" in found) return found.refused;
+      // The version comes from the item's detail read, the same representation
+      // the store's update compares against (a list row may carry no timestamp).
+      const current = await planeWorkStore.getWorkItem({ id: found.item.id });
+      if (!current) {
+        return toolRefusal(
+          "not_found",
+          `the work item with the natural key "${input.naturalKey}" no longer exists`,
+        );
+      }
+      const item = await planeWorkStore.closeWorkItem({
+        id: current.id,
+        status: input.status ?? "done",
+        expectedVersion: current.version,
+      });
+      return toolOk({ item });
+    }),
+  );
 }
