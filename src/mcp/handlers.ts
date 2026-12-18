@@ -158,7 +158,8 @@ const NaturalKey = z
   .string()
   .min(1)
   .max(200)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, "letters, digits and . _ : / - only");
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, "letters, digits and . _ : / - only")
+  .refine((key) => key === key.trim() && !/[\r\n]/.test(key), "no leading or trailing white space or line break");
 
 const CalendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD");
 
@@ -305,7 +306,7 @@ export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToo
           message: `a work item with the natural key "${input.naturalKey}" already exists; it is returned unchanged`,
         });
       }
-      const item = await planeWorkStore.createWorkItem({
+      const result = await planeWorkStore.createWorkItemIfAbsent({
         item: {
           naturalKey: input.naturalKey,
           title: input.title,
@@ -317,7 +318,7 @@ export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToo
           dependsOn: input.dependsOn ?? [],
         },
       });
-      return toolOk({ created: true, item });
+      return toolOk({ created: result.created, item: result.item });
     }),
   );
 }
@@ -343,16 +344,17 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
       const html = textToHtml(input.body);
       const comment = await planeWorkStore.addComment({ id: found.item.id, body: html });
       // Plane returns the comment's plain text (or, without it, the HTML sent).
-      // Line breaks may come back as other white space, so white space is not
-      // compared; every other character is.
-      const squash = (text: string) => text.replace(/\s+/g, "");
-      if (comment.body !== html.trim() && squash(comment.body) !== squash(input.body)) {
+      // Line breaks may come back as other white space, so each run of white
+      // space compares as one space and the ends are trimmed; every other
+      // character, and where white space stands, must be the same.
+      const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
+      if (comment.body !== html.trim() && collapse(comment.body) !== collapse(input.body)) {
         return toolRefusal(
           "write_verification",
           `comment ${comment.id} was added, but the text Plane returned differs from the text sent`,
         );
       }
-      return toolOk({ naturalKey: input.naturalKey, comment: { ...comment, body: input.body } });
+      return toolOk({ naturalKey: input.naturalKey, comment });
     }),
   );
 }

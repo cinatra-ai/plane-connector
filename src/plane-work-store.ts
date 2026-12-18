@@ -113,6 +113,9 @@ type PmWorkStoreErrorCodeLocal =
 interface PlaneWorkStoreImpl {
   providerId: string;
   createWorkItem(input: { item: PmWorkItemDraftLocal }): Promise<PmWorkItemLocal>;
+  createWorkItemIfAbsent(input: {
+    item: PmWorkItemDraftLocal;
+  }): Promise<{ item: PmWorkItemLocal; created: boolean }>;
   getWorkItemByKey(input: { naturalKey: string }): Promise<PmWorkItemLocal | null>;
   getWorkItem(input: { id: string }): Promise<PmWorkItemLocal | null>;
   listWorkItems(): Promise<PmWorkItemLocal[]>;
@@ -715,6 +718,27 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       throw new PlaneWorkStoreError("write_verification", "Plane CREATE work-item returned no id");
     }
     return readBackAndAssert(created.id, draft);
+  },
+
+  async createWorkItemIfAbsent(input): Promise<{ item: PmWorkItemLocal; created: boolean }> {
+    // CREATE-ONLY (cinatra#6285): the same strict find as createWorkItem, but an
+    // item found for the key is returned UNCHANGED (created: false) and never
+    // patched, so a caller that only creates never overwrites another writer's item.
+    const draft = input.item;
+    assertNoReservedTokens(draft);
+    const calStart = toCalendarDate(draft.startDate ?? null);
+    const calDue = toCalendarDate(draft.dueDate ?? null);
+    const existing = await findRawByKey(draft.naturalKey);
+    if (existing) return { item: toWorkItem(existing), created: false };
+    const created = await rest<PlaneWorkItem>(
+      "POST",
+      `/work-items/`,
+      workItemWriteBody(draft, calStart, calDue, { clearNulls: false }),
+    );
+    if (!created || !created.id) {
+      throw new PlaneWorkStoreError("write_verification", "Plane CREATE work-item returned no id");
+    }
+    return { item: await readBackAndAssert(created.id, draft), created: true };
   },
 
   async getWorkItemByKey(input): Promise<PmWorkItemLocal | null> {

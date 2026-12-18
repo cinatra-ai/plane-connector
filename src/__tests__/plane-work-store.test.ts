@@ -786,6 +786,38 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       everyCallInProject();
     });
 
+    it("an item another writer created between the tool's lookup and the store's lookup is returned unchanged: no PATCH, created false", async () => {
+      const other = rawItem({ id: "wi-7", key: "proj1/build", title: "Made elsewhere", status: "in_progress", deps: ["proj1/plan"], start: "2026-07-10" });
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, { results: [other], next_cursor: null }));
+      const result = await planeWorkItemCreateHandler({ naturalKey: "proj1/build", title: "Build the thing" });
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.created).toBe(false);
+      expect(result.structuredContent.item).toMatchObject({ id: "wi-7", title: "Made elsewhere", status: "in_progress", startDate: "2026-07-10", dependsOn: ["proj1/plan"] });
+      expect(methods()).toEqual(["GET", "GET"]);
+    });
+
+    it("the store's create-only path returns a found item unchanged and never patches it", async () => {
+      const other = rawItem({ id: "wi-7", key: "proj1/build", title: "Made elsewhere", status: "done" });
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [other], next_cursor: null }));
+      const out = await planeWorkStore.createWorkItemIfAbsent({ item: { ...DRAFT } });
+      expect(out.created).toBe(false);
+      expect(out.item).toMatchObject({ id: "wi-7", title: "Made elsewhere", status: "done" });
+      expect(methods()).toEqual(["GET"]);
+    });
+
+    it("refuses a key or a dependency with a trailing line break, before any Plane call", async () => {
+      for (const input of [
+        { naturalKey: "key\n", title: "T" },
+        { naturalKey: "k1", title: "T", dependsOn: ["dep\n"] },
+        { naturalKey: " key", title: "T" },
+      ]) {
+        expect(refusalCode(await planeWorkItemCreateHandler(input))).toBe("validation");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("refuses with the store's code when the store refuses (reserved token), before any write", async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }));
       const result = await planeWorkItemCreateHandler({
@@ -874,6 +906,17 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
           jsonResponse(200, { results: [{ id: "cm-3", comment_stripped: "literal", created_at: "2026-07-02T00:00:00Z" }] }),
         );
       const result = await planeWorkItemCommentAddHandler({ naturalKey: "proj1/build", body: "<b>literal</b>" });
+      expect(refusalCode(result)).toBe("write_verification");
+    });
+
+    it("refuses with write_verification when Plane drops white space between words (a b -> ab)", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "cm-4" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, { results: [{ id: "cm-4", comment_stripped: "ab", created_at: "2026-07-02T00:00:00Z" }] }),
+        );
+      const result = await planeWorkItemCommentAddHandler({ naturalKey: "proj1/build", body: "a b" });
       expect(refusalCode(result)).toBe("write_verification");
     });
 
