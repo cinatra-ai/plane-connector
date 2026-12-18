@@ -21,6 +21,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planeWorkStore, PlaneWorkStoreError } from "../plane-work-store";
 import {
+  planeWorkItemCreateHandler,
+  planeWorkItemsListHandler,
+  planeWorkItemCommentAddHandler,
+  planeWorkItemCloseHandler,
+} from "../mcp/handlers";
+import {
   registerPlaneConnector,
   _resetPlaneDepsForTests,
   type PlaneInstanceConfig,
@@ -663,5 +669,169 @@ describe("planeWorkStore — LIVE-SMOKE-PROVEN Plane CE wire shapes", () => {
     const items = await planeWorkStore.listWorkItems();
     expect(items.map((i) => i.id)).toEqual(["wi-1"]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+// cinatra#6285 step 2: the plane_work_item_* MCP tools run the SAME store
+// against the same mocked Plane. Each tool: success, refusal, input validation.
+describe("plane_work_item_* tools (cinatra#6285)", () => {
+  function everyCallInProject(): void {
+    for (const [url] of fetchMock.mock.calls) {
+      expect(String(url).startsWith(`${PROJECT_BASE}/`)).toBe(true);
+    }
+  }
+  function refusalCode(result: { isError?: boolean; structuredContent: Record<string, unknown> }): string {
+    expect(result.isError).toBe(true);
+    return (result.structuredContent.error as { code: string }).code;
+  }
+  const managed = (status: string) =>
+    rawItem({ id: "wi-1", key: "proj1/build", status, title: "Build the thing" });
+
+  describe("plane_work_item_create", () => {
+    it("creates through the store's find-or-create, inside the configured project", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "wi-1" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", title: "Build the thing", status: "todo", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12" })),
+        );
+      const result = await planeWorkItemCreateHandler({
+        naturalKey: "proj1/build",
+        title: "Build the thing",
+        startDate: "2026-07-10",
+        dueDate: "2026-07-12",
+        dependsOn: ["proj1/plan"],
+      });
+      expect(result.isError).toBeUndefined();
+      const item = result.structuredContent.item as { id: string; naturalKey: string; status: string };
+      expect(item).toMatchObject({ id: "wi-1", naturalKey: "proj1/build", status: "todo" });
+      expect(fetchMock.mock.calls[1][1].method).toBe("POST");
+      everyCallInProject();
+    });
+
+    it("refuses with the store's code when the store refuses (reserved token), before any write", async () => {
+      const result = await planeWorkItemCreateHandler({
+        naturalKey: "proj1/build",
+        title: "x [cinatra-work-store] y",
+      });
+      expect(refusalCode(result)).toBe("validation");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses an unknown field, a project or workspace field, and a bad key or date, with no Plane call", async () => {
+      for (const input of [
+        { naturalKey: "k1", title: "T", extra: 1 },
+        { naturalKey: "k1", title: "T", projectId: "other-project" },
+        { naturalKey: "k1", title: "T", workspaceSlug: "other" },
+        { naturalKey: "bad]key", title: "T" },
+        { naturalKey: "a|b", title: "T" },
+        { naturalKey: "k1", title: "" },
+        { naturalKey: "k1", title: "T", dueDate: "12/07/2026" },
+        { naturalKey: "k1", title: "T", status: "open" },
+        { title: "T" },
+      ]) {
+        expect(refusalCode(await planeWorkItemCreateHandler(input))).toBe("validation");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("plane_work_items_list", () => {
+    it("lists the managed items of the configured project", async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse(200, { results: [rawItem({ id: "wi-1", key: "proj1/a", status: "todo" })], next_cursor: null }),
+      );
+      const result = await planeWorkItemsListHandler({});
+      const items = result.structuredContent.items as Array<{ id: string; naturalKey: string }>;
+      expect(items.map((i) => i.naturalKey)).toEqual(["proj1/a"]);
+      everyCallInProject();
+      expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? "GET") === "GET")).toBe(true);
+    });
+
+    it("refuses with the store's code when Plane fails (never a truncated list)", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(503, { detail: "boom" }));
+      expect(refusalCode(await planeWorkItemsListHandler({}))).toBe("transport");
+    });
+
+    it("refuses an unknown field with no Plane call", async () => {
+      expect(refusalCode(await planeWorkItemsListHandler({ projectId: "other" }))).toBe("validation");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("plane_work_item_comment_add", () => {
+    it("finds the item by its key in the configured project, then adds the comment", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(201, { id: "cm-1" }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, { results: [{ id: "cm-1", comment_stripped: "draft ready", created_at: "2026-07-02T00:00:00Z" }] }),
+        );
+      const result = await planeWorkItemCommentAddHandler({ naturalKey: "proj1/build", body: "draft ready" });
+      expect(result.structuredContent).toMatchObject({ naturalKey: "proj1/build", comment: { id: "cm-1", body: "draft ready" } });
+      expect(fetchMock.mock.calls[1][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/comments/`);
+      everyCallInProject();
+    });
+
+    it("refuses an unknown key with not_found and writes nothing", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }));
+      const result = await planeWorkItemCommentAddHandler({ naturalKey: "proj1/nope", body: "x" });
+      expect(refusalCode(result)).toBe("not_found");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][1]?.method ?? "GET").toBe("GET");
+    });
+
+    it("refuses an unknown field, a Plane id instead of a key, and an empty body, with no Plane call", async () => {
+      for (const input of [
+        { naturalKey: "proj1/build", body: "x", id: "wi-1" },
+        { id: "wi-1", body: "x" },
+        { naturalKey: "proj1/build", body: "" },
+      ]) {
+        expect(refusalCode(await planeWorkItemCommentAddHandler(input))).toBe("validation");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("plane_work_item_close", () => {
+    it("closes the item found by its key as done, through the store's read-back-verified update", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, managed("in_progress")))
+        .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
+        .mockResolvedValueOnce(jsonResponse(200, managed("done")));
+      const result = await planeWorkItemCloseHandler({ naturalKey: "proj1/build" });
+      expect(result.structuredContent.item).toMatchObject({ id: "wi-1", status: "done" });
+      expect(fetchMock.mock.calls[2][1].method).toBe("PATCH");
+      expect(fetchMock.mock.calls[2][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/`);
+      everyCallInProject();
+    });
+
+    it("refuses an unknown key with not_found and writes nothing", async () => {
+      fetchMock.mockResolvedValueOnce(jsonResponse(200, { results: [], next_cursor: null }));
+      expect(refusalCode(await planeWorkItemCloseHandler({ naturalKey: "proj1/nope" }))).toBe("not_found");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses with conflict when the item changed after it was found", async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [managed("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(
+          jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "in_progress", title: "Build the thing", updated_at: "2026-07-02T00:00:00Z" })),
+        );
+      expect(refusalCode(await planeWorkItemCloseHandler({ naturalKey: "proj1/build" }))).toBe("conflict");
+      expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? "GET") === "GET")).toBe(true);
+    });
+
+    it("refuses an unknown field and a status other than done or cancelled, with no Plane call", async () => {
+      for (const input of [
+        { naturalKey: "proj1/build", projectId: "other" },
+        { naturalKey: "proj1/build", status: "todo" },
+        {},
+      ]) {
+        expect(refusalCode(await planeWorkItemCloseHandler(input))).toBe("validation");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });

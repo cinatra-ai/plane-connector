@@ -45,6 +45,19 @@ The connector exposes these primitives over MCP for inspection and diagnostics:
 - `plane_instances_list` — list configured Plane instances.
 - `plane_projects_list` — list the projects the configured token can reach.
 
+It also exposes work-item tools for agents. Each acts only in the configured
+project and addresses an item by its natural key; an unknown key or an unknown
+input field is refused:
+
+- `plane_work_item_create` — create the item for a natural key, or update the
+  existing one (find-or-create). States that it acts outward.
+- `plane_work_items_list` — list the items Cinatra manages in the project.
+  States that it does not act outward.
+- `plane_work_item_comment_add` — add a comment to an item. States that it acts
+  outward.
+- `plane_work_item_close` — close an item as done or cancelled. States that it
+  acts outward.
+
 ## Host compatibility reference
 
 - **Plane:** self-hosted Plane CE, verified against **v1.3.1**. Authentication is

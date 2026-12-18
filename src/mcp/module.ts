@@ -7,11 +7,19 @@ import {
   planeStatusHandler,
   planeInstancesListHandler,
   planeProjectsListHandler,
+  planeWorkItemCreateHandler,
+  planeWorkItemsListHandler,
+  planeWorkItemCommentAddHandler,
+  planeWorkItemCloseHandler,
+  WorkItemCreateSchema,
+  WorkItemsListSchema,
+  WorkItemCommentAddSchema,
+  WorkItemCloseSchema,
 } from "./handlers";
 
 const EmptySchema = z.object({});
 
-// cinatra#4515: all three tools state `outward: "none"`. None of them sends,
+// cinatra#4515: these three tools state `outward: "none"`. None of them sends,
 // publishes, creates or changes anything in Plane or in any other outside
 // system. `plane_status` probes with a GET of one work item
 // (`planeStatusHandler` in `./handlers.ts`), `plane_projects_list` lists the
@@ -71,6 +79,61 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       ...NO_OUTWARD,
     },
     async () => jsonResult(await planeProjectsListHandler()),
+  );
+
+  // cinatra#6285: the work-item tools. Each acts only in the configured Plane
+  // project, through the existing work-item store (see the handlers). The three
+  // writes state `outward: {}`: they create, comment on or close a work item in
+  // Plane, an outside system the project's people see. They take free text and
+  // no stored Cinatra item, so they name no subject. `plane_work_items_list`
+  // only reads and states `outward: "none"`. The statements are written in each
+  // tool object, without a spread.
+  server.registerTool(
+    "plane_work_item_create",
+    {
+      title: "plane_work_item_create",
+      description:
+        "Create a work item in the configured Plane project, keyed by `naturalKey`. If an item with that key already exists, it is updated to the given fields instead (find-or-create), so a repeated call never makes a duplicate.",
+      inputSchema: WorkItemCreateSchema,
+      outward: {},
+    },
+    async (raw) => planeWorkItemCreateHandler(raw),
+  );
+
+  server.registerTool(
+    "plane_work_items_list",
+    {
+      title: "plane_work_items_list",
+      description:
+        "List the work items Cinatra manages in the configured Plane project (natural key, title, status, dates, assignees, dependencies).",
+      inputSchema: WorkItemsListSchema,
+      outward: "none",
+    },
+    async (raw) => planeWorkItemsListHandler(raw),
+  );
+
+  server.registerTool(
+    "plane_work_item_comment_add",
+    {
+      title: "plane_work_item_comment_add",
+      description:
+        "Add a comment to the work item with this `naturalKey` in the configured Plane project. An unknown key is refused.",
+      inputSchema: WorkItemCommentAddSchema,
+      outward: {},
+    },
+    async (raw) => planeWorkItemCommentAddHandler(raw),
+  );
+
+  server.registerTool(
+    "plane_work_item_close",
+    {
+      title: "plane_work_item_close",
+      description:
+        "Close the work item with this `naturalKey` in the configured Plane project, as `done` (the default) or `cancelled`. An unknown key is refused.",
+      inputSchema: WorkItemCloseSchema,
+      outward: {},
+    },
+    async (raw) => planeWorkItemCloseHandler(raw),
   );
 }
 
