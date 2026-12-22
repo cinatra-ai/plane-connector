@@ -58,9 +58,11 @@ project; an unknown input field is refused:
 - `plane_work_items_list` — list the items Cinatra manages in the project.
   States that it does not act outward.
 - `plane_work_item_comment_add` — add a plain-text comment (not read as HTML)
-  to the item with a natural key. States that it acts outward.
+  to the item with a natural key. A flow step without a model can call it as a
+  publishing step. States that it acts outward.
 - `plane_work_item_close` — close the item with a natural key as done or
-  cancelled. States that it acts outward.
+  cancelled. A flow step without a model can call it as a publishing step.
+  States that it acts outward.
 
 Comment and close address only the item whose key is exactly the given key; an
 unknown or ambiguous key is refused before any write.

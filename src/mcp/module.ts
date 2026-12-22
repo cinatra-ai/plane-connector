@@ -131,6 +131,12 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
   // Cinatra item, so no subject). Each addresses the item only by an exact
   // natural-key match; the registered schema is `.loose()` and the handler's
   // strict check refuses unknown fields.
+  //
+  // Both also declare `passthroughStep: "publishing"` (cinatra#6285), as the
+  // create tool does: a flow step without a model may call them only as a
+  // declared publishing step whose card a person released, and the host builds
+  // each argument from the card's released values and refuses any other. Their
+  // arguments are plain text fields, so no text form of the object is needed.
   server.registerTool(
     "plane_work_item_comment_add",
     {
@@ -139,6 +145,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
         "Add a plain-text comment to the work item with this `naturalKey` in the configured Plane project. The text is not read as HTML. An unknown or ambiguous key is refused before any write.",
       inputSchema: WorkItemCommentAddToolSchema,
       outward: {},
+      ...PUBLISHING_STEP,
     },
     async (raw) => planeWorkItemCommentAddHandler(raw),
   );
@@ -151,6 +158,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
         "Close the work item with this `naturalKey` in the configured Plane project, as `done` (the default) or `cancelled`. An unknown or ambiguous key is refused before any write.",
       inputSchema: WorkItemCloseSchema.loose(),
       outward: {},
+      ...PUBLISHING_STEP,
     },
     async (raw) => planeWorkItemCloseHandler(raw),
   );
