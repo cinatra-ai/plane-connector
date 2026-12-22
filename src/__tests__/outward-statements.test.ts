@@ -63,14 +63,20 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
     }
   });
 
-  it("declares the create tool, and only it, as a publishing step (cinatra#6285)", () => {
+  it("declares the three work-item writes, and only them, as publishing steps (cinatra#6285)", () => {
     const declared = Object.fromEntries(
       [...registeredConfigs()]
         .filter(([, config]) => "passthroughStep" in config)
         .map(([name, config]) => [name, config.passthroughStep]),
     );
-    expect(declared).toEqual({ plane_work_item_create: "publishing" });
-    expect(registeredConfigs().get("plane_work_item_create")?.outward).toEqual({});
+    expect(declared).toEqual({
+      plane_work_item_create: "publishing",
+      plane_work_item_comment_add: "publishing",
+      plane_work_item_close: "publishing",
+    });
+    for (const name of ["plane_work_item_create", "plane_work_item_comment_add", "plane_work_item_close"]) {
+      expect(registeredConfigs().get(name)?.outward).toEqual({});
+    }
   });
 
   it("uses only the connector's declared prefix for every tool name", () => {
