@@ -67,6 +67,13 @@ project; an unknown input field is refused:
 Comment and close address only the item whose key is exactly the given key; an
 unknown or ambiguous key is refused before any write.
 
+Every tool declares the five markings of the MCP standard: a title and whether
+it only reads, may overwrite, is safe to repeat and reaches an outside system.
+`plane_instances_list` reads only this instance. Create only adds, a repeated
+comment adds another comment, and close overwrites the previous status. Close
+counts as safe to repeat for the resulting status only: each call still sends
+the update to Plane.
+
 ## Host compatibility reference
 
 - **Plane:** self-hosted Plane CE, verified against **v1.3.1**. Authentication is

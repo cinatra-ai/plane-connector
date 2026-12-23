@@ -35,6 +35,16 @@ const NO_OUTWARD = { outward: "none" as const };
 
 const PUBLISHING_STEP = { passthroughStep: "publishing" as const };
 
+// Each tool declares the five markings of the MCP standard in `annotations`,
+// read from what its handler does:
+//   - `plane_instances_list` reads only the instance row stored in this
+//     instance, so it reaches no outside system; every other tool calls Plane.
+//   - create only adds: an existing item with the same key is returned
+//     unchanged, so a repeated call writes nothing. The limit on two processes
+//     creating one key at once is stated in the tool description.
+//   - each comment call adds one more comment, so it is not idempotent.
+//   - close overwrites the status the item had, so it is destructive;
+//     repeating it with the same status changes nothing more.
 function jsonResult<T>(value: T) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(value) }],
@@ -53,6 +63,13 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_status",
       description:
         "Report Plane connector health (instance reachability + auth probe). Parallel to twenty_status / wordpress_status.",
+      annotations: {
+        title: "Check Plane connector health",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: EmptySchema,
       ...NO_OUTWARD,
     },
@@ -65,6 +82,13 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_instances_list",
       description:
         "List configured Plane connector instances (base URL + workspace slug + chosen project id).",
+      annotations: {
+        title: "List Plane instances",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       inputSchema: EmptySchema,
       ...NO_OUTWARD,
     },
@@ -77,6 +101,13 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_projects_list",
       description:
         "List the concrete projects in the configured Plane workspace (id + identifier + name) for the explicit setup-time project mapping.",
+      annotations: {
+        title: "List Plane projects",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: EmptySchema,
       ...NO_OUTWARD,
     },
@@ -107,6 +138,13 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_work_item_create",
       description:
         "Create a work item in the configured Plane project, keyed by `naturalKey`. Give the fields, or the whole object as the JSON text `itemJson` (not both). If an item with that key already exists, it is returned unchanged with `created: false` and nothing is written. Calls for the same key run one at a time within one Cinatra process; two processes creating the same key at the same moment can still make two items.",
+      annotations: {
+        title: "Create a Plane work item",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: WorkItemCreateToolSchema,
       outward: {},
       ...PUBLISHING_STEP,
@@ -120,6 +158,13 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_work_items_list",
       description:
         "List the work items Cinatra manages in the configured Plane project (natural key, title, status, dates, assignees, dependencies).",
+      annotations: {
+        title: "List Plane work items",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: WorkItemsListSchema.loose(),
       outward: "none",
     },
@@ -143,6 +188,13 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_work_item_comment_add",
       description:
         "Add a plain-text comment to the work item with this `naturalKey` in the configured Plane project. The text is not read as HTML. An unknown or ambiguous key is refused before any write.",
+      annotations: {
+        title: "Comment on a Plane work item",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: WorkItemCommentAddToolSchema,
       outward: {},
       ...PUBLISHING_STEP,
@@ -156,6 +208,13 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       title: "plane_work_item_close",
       description:
         "Close the work item with this `naturalKey` in the configured Plane project, as `done` (the default) or `cancelled`. An unknown or ambiguous key is refused before any write.",
+      annotations: {
+        title: "Close a Plane work item",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: WorkItemCloseSchema.loose(),
       outward: {},
       ...PUBLISHING_STEP,
