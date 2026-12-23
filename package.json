@@ -47,7 +47,8 @@
     "@typescript-eslint/parser": "8.65.0",
     "eslint": "10.8.0",
     "typescript": "5.9.3",
-    "vitest": "^4.1.6"
+    "vitest": "^4.1.6",
+    "yaml": "^2.9.0"
   },
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",

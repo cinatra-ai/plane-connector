@@ -1,0 +1,76 @@
+// The development hook finds Plane by a fixed container name and port. The
+// compose file in dev-services/ must bring up exactly those by default, on the
+// proxy, and must publish nothing beyond the loopback interface.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+import { LOCAL_PLANE } from "../dev-setup";
+import { SUPPORTED_PLANE_VERSIONS } from "../plane-provision";
+
+type Port = string | number | { host_ip?: string; published?: string | number; target?: number };
+type Service = {
+  image?: string;
+  container_name?: string;
+  network_mode?: string;
+  ports?: Port[];
+  extra_hosts?: string[];
+  environment?: Record<string, string>;
+};
+
+const text = readFileSync(join(__dirname, "../../dev-services/compose.yml"), "utf8");
+const { services } = parse(text) as { services: Record<string, Service> };
+
+/** A value with every `${NAME:-default}` replaced by its default. */
+const byDefault = (value: unknown): string => String(value).replace(/\$\{[A-Z_]+:-([^}]*)\}/g, "$1");
+
+/** One published port as `host address:host port:container port`, in either form Compose accepts. */
+const address = (port: Port): string =>
+  typeof port === "object" ? `${port.host_ip ?? ""}:${byDefault(port.published)}:${port.target}` : byDefault(port);
+
+/** Docker pulls by digest, so the digest decides which release runs. */
+const PLANE_IMAGES: Record<string, string> = {
+  "plane-backend": "sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139",
+  "plane-live": "sha256:2073b6950a394545ea1db6ed4157e951ad5a6e1881e74f4f9238ace6c35bbf3d",
+  "plane-frontend": "sha256:c178fd85c4588165262cfe748bd103fdeccebbbab827c53e71b9ce32fff84f86",
+  "plane-space": "sha256:e08c2c8741ae6f81a9326dc9201e7e09c0c411b87a20198f9ea9e5cf2fae3488",
+  "plane-admin": "sha256:ff9219127a2c2c4a4bb066d6a0e25a5fc6a11204cf8484b521dada53d696fe43",
+  "plane-proxy": "sha256:b4f8bb6998052dcd1488171a90d473674cefbc6ec77114d5095b48c805f4ad27",
+};
+
+describe("dev-services/compose.yml", () => {
+  it("gives the proxy the container name and the port the development hook looks for", () => {
+    const proxy = services["plane-proxy"];
+    expect(byDefault(proxy.image)).toMatch(/^makeplane\/plane-proxy:/);
+    expect(byDefault(proxy.container_name)).toBe(LOCAL_PLANE.containerName);
+    expect(proxy.ports?.map(address)).toEqual([`127.0.0.1:${new URL(LOCAL_PLANE.serverUrl).port}:80`]);
+  });
+
+  it("starts the pinned images of a Plane release the connector can sign in to", () => {
+    const images = Object.values(services).map((s) => byDefault(s.image)).filter((i) => i.startsWith("makeplane/"));
+    expect(images).toHaveLength(9);
+    for (const image of images) {
+      const [, name, release, digest] = /^makeplane\/([a-z-]+):v([0-9.]+)@(sha256:[0-9a-f]{64})$/.exec(image) ?? [];
+      expect(SUPPORTED_PLANE_VERSIONS, image).toContain(release);
+      expect(digest, image).toBe(PLANE_IMAGES[name]);
+    }
+  });
+
+  it("publishes only the ports of the proxy and the bridge, on the loopback interface", () => {
+    const published = Object.entries(services).flatMap(([name, s]) => (s.ports ?? []).map((p) => [name, address(p)]));
+    expect(published).toEqual([
+      ["plane-proxy", "127.0.0.1:3400:80"],
+      ["plane-mcp", "127.0.0.1:3450:8211"],
+    ]);
+    for (const [name, s] of Object.entries(services)) expect(s.network_mode, name).toBeUndefined();
+  });
+
+  it("lets the services that check and send webhooks reach the host", () => {
+    for (const name of ["plane-api", "plane-worker"]) {
+      expect(services[name].extra_hosts, name).toContain("host.docker.internal:host-gateway");
+      expect(services[name].environment?.WEBHOOK_ALLOWED_HOSTS, name).toBe("host.docker.internal");
+    }
+  });
+});

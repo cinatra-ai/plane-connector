@@ -12,6 +12,25 @@ Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (pr
 
 **Documentation:** the full integration hub lives at [docs.cinatra.ai/integrations/plane](https://docs.cinatra.ai/integrations/plane/). The same pages are in `docs/`.
 
+## Development services
+
+`dev-services/compose.yml` starts Plane CE v1.3.1 for local work on this connector. It needs Docker, about 2 GB of free memory and a multi-GB image download on the first start. Every login in the file is a fixed development value, so never use it for production.
+
+1. Start Plane and wait until it is ready: `docker compose -f dev-services/compose.yml up -d --wait`. Plane answers on `http://localhost:3400`.
+2. To offer Plane's own MCP tools too, open `http://localhost:3400/god-mode/`, create the administrator, then create a workspace in Plane and mint a token under **Profile → API Tokens**. Write three lines to `dev-services/.env.bridge` (git ignores the file): `PLANE_API_KEY=<the token>`, `PLANE_WORKSPACE_SLUG=<the slug>` and `PLANE_BASE_URL=http://api:8000`.
+3. Start the bridge: `docker compose -f dev-services/compose.yml --profile mcp up -d --build --wait`. It serves MCP on `http://localhost:3450/mcp`. The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
+4. Stop: `docker compose -f dev-services/compose.yml --profile mcp down`. Add `-v` to delete the data too.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PLANE_DEV_HTTP_PORT` | `3400` | Port of Plane on this machine |
+| `PLANE_DEV_MCP_PORT` | `3450` | Port of the MCP bridge on this machine |
+| `PLANE_DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name |
+| `PLANE_DEV_MCP_ENV_FILE` | `./.env.bridge` | Env file of the bridge, relative to `dev-services/` |
+| `PLANE_TAG` | the pinned release | Another Plane release |
+
+Cinatra's development setup finds Plane by the container name `cinatra-plane-proxy-1` and port 3400. With another prefix or port, enter the connection on the setup page. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.
+
 ## Works with
 
 - Self-hosted Plane CE (community stack, verified against v1.3.1)
