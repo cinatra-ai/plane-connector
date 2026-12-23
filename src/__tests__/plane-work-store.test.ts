@@ -168,7 +168,7 @@ describe("planeWorkStore — create (find-or-create) + read-after-write", () => 
     // Run 2: marker HIT (wi-1 already exists) -> PATCH wi-1 -> readback. NO create.
     fetchMock.mockReset();
     fetchMock
-      .mockResolvedValueOnce(jsonResponse(200, { results: [{ id: "wi-1", name: "Build the thing [cinatra-work:proj1/build]" }], next_cursor: null }))
+      .mockResolvedValueOnce(jsonResponse(200, { results: [rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12", title: "Build the thing" })], next_cursor: null }))
       .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" })) // PATCH echo (ignored)
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12", title: "Build the thing" })));
     const second = await planeWorkStore.createWorkItem({ item: { ...DRAFT } });
@@ -1151,5 +1151,149 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       expect(refusalCode(await planeWorkItemsListHandler({ projectId: "other" }))).toBe("validation");
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+// cinatra#6780: a repeated create is how the host brings a template's items up
+// to date. It must not undo what a run or a person did to an item since.
+describe("planeWorkStore: a repeated create keeps the stored status", () => {
+  type Row = Record<string, unknown> & { id: string; name: string };
+
+  /** A Plane that stores what it is sent: search, read, create and patch. With
+   *  `sparseSearch` a search result carries only the id and the name. */
+  function storingPlane(opts: { sparseSearch?: boolean } = {}) {
+    const rows = new Map<string, Row>();
+    const patches: Array<Record<string, unknown>> = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      const id = /\/work-items\/([^/]+)\/$/.exec(pathname)?.[1];
+      const method = init?.method ?? "GET";
+      if (method === "POST") {
+        const row = { assignees: [], start_date: null, target_date: null, ...JSON.parse(init?.body as string) } as Row;
+        row.id = `wi-${rows.size + 1}`;
+        rows.set(row.id, row);
+        return jsonResponse(201, row);
+      }
+      if (method === "PATCH") {
+        const patch = JSON.parse(init?.body as string) as Record<string, unknown>;
+        patches.push(patch);
+        rows.set(id!, { ...rows.get(id!)!, ...patch });
+        return jsonResponse(200, rows.get(id!));
+      }
+      if (id) return jsonResponse(200, rows.get(id));
+      const search = searchParams.get("search") ?? "";
+      return jsonResponse(200, {
+        results: [...rows.values()]
+          .filter((row) => row.name.includes(search))
+          .map((row) => (opts.sparseSearch ? { id: row.id, name: row.name } : row)),
+        next_page_results: false,
+      });
+    });
+    return { rows, patches };
+  }
+
+  const draft = (task: string) => ({
+    naturalKey: `proj1/${task}`,
+    title: `Task ${task}`,
+    body: `Do ${task}`,
+    status: "backlog" as const,
+    startDate: "2026-07-10",
+    dueDate: "2026-07-12",
+    dependsOn: ["proj1/plan"],
+  });
+
+  it.each(["in_progress", "done", "blocked", "cancelled"] as const)(
+    "an item in status %s keeps it, and its title, body, dates and dependencies follow the draft",
+    async (status) => {
+      const plane = storingPlane();
+      const created = await planeWorkStore.createWorkItem({ item: draft("build") });
+      expect(created.status).toBe("backlog");
+      await planeWorkStore.updateWorkItem({ id: created.id, patch: { status } });
+
+      const repeated = await planeWorkStore.createWorkItem({
+        item: {
+          ...draft("build"),
+          title: "New title",
+          body: "New body",
+          startDate: "2026-08-01",
+          dueDate: null,
+          dependsOn: ["proj1/plan", "proj1/legal"],
+        },
+      });
+
+      expect(plane.rows.size).toBe(1);
+      expect(repeated).toMatchObject({
+        id: created.id,
+        status,
+        title: "New title",
+        body: "New body",
+        startDate: "2026-08-01",
+        dueDate: null,
+        dependsOn: ["proj1/plan", "proj1/legal"],
+      });
+      expect((await planeWorkStore.getWorkItem({ id: created.id }))?.status).toBe(status);
+    },
+  );
+
+  it("keeps the stored assignees, also when the draft names others", async () => {
+    const plane = storingPlane();
+    const created = await planeWorkStore.createWorkItem({ item: { ...draft("build"), assigneeIds: ["user-1"] } });
+    expect(created.assigneeIds).toEqual(["user-1"]);
+    await planeWorkStore.updateWorkItem({ id: created.id, patch: { assigneeIds: ["user-2"] } });
+
+    const repeated = await planeWorkStore.createWorkItem({ item: { ...draft("build"), assigneeIds: ["user-3"] } });
+
+    expect(repeated.assigneeIds).toEqual(["user-2"]);
+    expect("assignees" in plane.patches.at(-1)!).toBe(false);
+  });
+
+  it("a new item gets the status of the draft beside an item that keeps its own", async () => {
+    storingPlane();
+    const first = await planeWorkStore.createWorkItem({ item: draft("build") });
+    await planeWorkStore.closeWorkItem({ id: first.id });
+
+    await planeWorkStore.createWorkItem({ item: draft("build") });
+    await planeWorkStore.createWorkItem({ item: { ...draft("ship"), status: "todo" } });
+
+    const statuses = Object.fromEntries(
+      (await planeWorkStore.listWorkItems()).map((item) => [item.naturalKey, item.status]),
+    );
+    expect(statuses).toEqual({ "proj1/build": "done", "proj1/ship": "todo" });
+  });
+
+  it("reads the item itself when the search result carries no description", async () => {
+    storingPlane({ sparseSearch: true });
+    const created = await planeWorkStore.createWorkItem({ item: draft("build") });
+    await planeWorkStore.updateWorkItem({ id: created.id, patch: { status: "in_progress" } });
+
+    const repeated = await planeWorkStore.createWorkItem({ item: { ...draft("build"), title: "New title" } });
+
+    expect(repeated).toMatchObject({ id: created.id, status: "in_progress", title: "New title" });
+  });
+
+  it("refuses, before any write, an item whose stored status cannot be read", async () => {
+    const plane = storingPlane();
+    const created = await planeWorkStore.createWorkItem({ item: draft("build") });
+    plane.rows.set(created.id, { ...plane.rows.get(created.id)!, description_html: "<p>No block</p>" });
+
+    const err = await planeWorkStore.createWorkItem({ item: draft("build") }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(PlaneWorkStoreError);
+    expect(err.code).toBe("conflict");
+    expect(plane.patches).toEqual([]);
+  });
+
+  it("fails loud when Plane stores another status than the kept one", async () => {
+    const full = { id: "wi-1", key: "proj1/build", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12" };
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(200, { results: [rawItem({ ...full, status: "in_progress" })], next_page_results: false }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ ...full, status: "backlog" })));
+    const err = await planeWorkStore.createWorkItem({ item: draft("build") }).catch((e) => e);
+    expect(err).toBeInstanceOf(PlaneWorkStoreError);
+    expect(err.code).toBe("write_verification");
+    expect(String(err.message)).toMatch(/status sent "in_progress" landed "backlog"/);
   });
 });

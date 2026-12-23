@@ -112,6 +112,9 @@ type PmWorkStoreErrorCodeLocal =
 
 interface PlaneWorkStoreImpl {
   providerId: string;
+  /** Find-or-create by natural key. An item it finds gets the draft's title,
+   *  body, dates and dependencies and keeps its stored status and assignees;
+   *  the draft's status and assignees are used only for a new item. */
   createWorkItem(input: { item: PmWorkItemDraftLocal }): Promise<PmWorkItemLocal>;
   createWorkItemIfAbsent(input: {
     item: PmWorkItemDraftLocal;
@@ -609,6 +612,23 @@ async function findRawByExactKey(naturalKey: string): Promise<PlaneWorkItem | nu
   return matches.reduce((min, w) => (w.id < min.id ? w : min));
 }
 
+/** The status stored in the metadata block of an item a search found. A search
+ *  result may leave the description out, so the item itself is read when the
+ *  result shows no status. An item whose status still cannot be read is refused
+ *  (conflict) before any write: a default would overwrite the stored status. */
+async function readStoredStatus(found: PlaneWorkItem): Promise<PmWorkItemStatusLocal> {
+  const statusOf = (raw: PlaneWorkItem | null): PmWorkItemStatusLocal | null =>
+    raw ? parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "") : null;
+  const status = statusOf(found) ?? statusOf(await getRawById(found.id));
+  if (status === null) {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `work item ${found.id} has no metadata block with a status that can be read; it is not written over`,
+    );
+  }
+  return status;
+}
+
 // ── read-after-write assertion (the MACHINE-CRITICAL fields, exact) ─────────
 function assertLanded(sent: PmWorkItemDraftLocal, landed: PmWorkItemLocal): void {
   const problems: string[] = [];
@@ -746,7 +766,20 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // the connector-level idempotency, the lease is the concurrency control.
     const existing = await findRawByKey(draft.naturalKey);
     if (existing) {
-      return patchToDraft(existing.id, draft);
+      // An item that exists keeps its status and its assignees: a run or a
+      // person set them after the create (cinatra#6780). Only title, body, dates
+      // and dependencies follow the draft. The status is written back because it
+      // shares the metadata block with the dependencies, and the read-back
+      // compares with this written value; the assignees are not sent at all.
+      return patchToDraft(existing.id, {
+        naturalKey: draft.naturalKey,
+        title: draft.title,
+        body: draft.body,
+        status: await readStoredStatus(existing),
+        startDate: draft.startDate,
+        dueDate: draft.dueDate,
+        dependsOn: draft.dependsOn,
+      });
     }
     const created = await rest<PlaneWorkItem>(
       "POST",
