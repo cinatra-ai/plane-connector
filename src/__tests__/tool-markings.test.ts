@@ -9,6 +9,7 @@ describe("the five markings each Plane tool declares", () => {
     const annotations: Record<string, unknown> = {};
     const server = {
       registerTool: (name: string, config: Record<string, unknown>) => {
+        expect(config.annotations, `${name} declares no annotations`).toBeTypeOf("object");
         annotations[name] = config.annotations;
       },
     } as unknown as Parameters<typeof registerPlaneConnectorPrimitives>[0];
@@ -25,7 +26,7 @@ describe("the five markings each Plane tool declares", () => {
   ) => ({ title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint });
 
   it("declares exactly these markings", () => {
-    expect(declared()).toEqual({
+    expect(declared()).toStrictEqual({
       plane_status: marks("Check Plane connector health", true, false, true, true),
       plane_instances_list: marks("List Plane instances", true, false, true, false),
       plane_projects_list: marks("List Plane projects", true, false, true, true),

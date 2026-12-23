@@ -70,7 +70,9 @@ unknown or ambiguous key is refused before any write.
 Every tool declares the five markings of the MCP standard: a title and whether
 it only reads, may overwrite, is safe to repeat and reaches an outside system.
 `plane_instances_list` reads only this instance. Create only adds, a repeated
-comment adds another comment, and close overwrites the previous status.
+comment adds another comment, and close overwrites the previous status. Close
+counts as safe to repeat for the resulting status only: each call still sends
+the update to Plane.
 
 ## Host compatibility reference
 
