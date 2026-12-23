@@ -1159,8 +1159,9 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
 describe("planeWorkStore: a repeated create keeps the stored status", () => {
   type Row = Record<string, unknown> & { id: string; name: string };
 
-  /** A Plane that stores what it is sent: search, read, create and patch. */
-  function storingPlane() {
+  /** A Plane that stores what it is sent: search, read, create and patch. With
+   *  `sparseSearch` a search result carries only the id and the name. */
+  function storingPlane(opts: { sparseSearch?: boolean } = {}) {
     const rows = new Map<string, Row>();
     const patches: Array<Record<string, unknown>> = [];
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -1182,7 +1183,9 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
       if (id) return jsonResponse(200, rows.get(id));
       const search = searchParams.get("search") ?? "";
       return jsonResponse(200, {
-        results: [...rows.values()].filter((row) => row.name.includes(search)),
+        results: [...rows.values()]
+          .filter((row) => row.name.includes(search))
+          .map((row) => (opts.sparseSearch ? { id: row.id, name: row.name } : row)),
         next_page_results: false,
       });
     });
@@ -1238,7 +1241,7 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
     expect(created.assigneeIds).toEqual(["user-1"]);
     await planeWorkStore.updateWorkItem({ id: created.id, patch: { assigneeIds: ["user-2"] } });
 
-    const repeated = await planeWorkStore.createWorkItem({ item: { ...draft("build"), assigneeIds: [] } });
+    const repeated = await planeWorkStore.createWorkItem({ item: { ...draft("build"), assigneeIds: ["user-3"] } });
 
     expect(repeated.assigneeIds).toEqual(["user-2"]);
     expect("assignees" in plane.patches.at(-1)!).toBe(false);
@@ -1256,6 +1259,28 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
       (await planeWorkStore.listWorkItems()).map((item) => [item.naturalKey, item.status]),
     );
     expect(statuses).toEqual({ "proj1/build": "done", "proj1/ship": "todo" });
+  });
+
+  it("reads the item itself when the search result carries no description", async () => {
+    storingPlane({ sparseSearch: true });
+    const created = await planeWorkStore.createWorkItem({ item: draft("build") });
+    await planeWorkStore.updateWorkItem({ id: created.id, patch: { status: "in_progress" } });
+
+    const repeated = await planeWorkStore.createWorkItem({ item: { ...draft("build"), title: "New title" } });
+
+    expect(repeated).toMatchObject({ id: created.id, status: "in_progress", title: "New title" });
+  });
+
+  it("refuses, before any write, an item whose stored status cannot be read", async () => {
+    const plane = storingPlane();
+    const created = await planeWorkStore.createWorkItem({ item: draft("build") });
+    plane.rows.set(created.id, { ...plane.rows.get(created.id)!, description_html: "<p>No block</p>" });
+
+    const err = await planeWorkStore.createWorkItem({ item: draft("build") }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(PlaneWorkStoreError);
+    expect(err.code).toBe("conflict");
+    expect(plane.patches).toEqual([]);
   });
 
   it("fails loud when Plane stores another status than the kept one", async () => {

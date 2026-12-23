@@ -612,6 +612,23 @@ async function findRawByExactKey(naturalKey: string): Promise<PlaneWorkItem | nu
   return matches.reduce((min, w) => (w.id < min.id ? w : min));
 }
 
+/** The status stored in the metadata block of an item a search found. A search
+ *  result may leave the description out, so the item itself is read when the
+ *  result shows no status. An item whose status still cannot be read is refused
+ *  (conflict) before any write: a default would overwrite the stored status. */
+async function readStoredStatus(found: PlaneWorkItem): Promise<PmWorkItemStatusLocal> {
+  const statusOf = (raw: PlaneWorkItem | null): PmWorkItemStatusLocal | null =>
+    raw ? parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "") : null;
+  const status = statusOf(found) ?? statusOf(await getRawById(found.id));
+  if (status === null) {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `work item ${found.id} has no metadata block with a status that can be read; it is not written over`,
+    );
+  }
+  return status;
+}
+
 // ── read-after-write assertion (the MACHINE-CRITICAL fields, exact) ─────────
 function assertLanded(sent: PmWorkItemDraftLocal, landed: PmWorkItemLocal): void {
   const problems: string[] = [];
@@ -758,7 +775,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
         naturalKey: draft.naturalKey,
         title: draft.title,
         body: draft.body,
-        status: toWorkItem(existing).status,
+        status: await readStoredStatus(existing),
         startDate: draft.startDate,
         dueDate: draft.dueDate,
         dependsOn: draft.dependsOn,
