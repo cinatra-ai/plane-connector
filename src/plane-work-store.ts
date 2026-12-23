@@ -112,6 +112,9 @@ type PmWorkStoreErrorCodeLocal =
 
 interface PlaneWorkStoreImpl {
   providerId: string;
+  /** Find-or-create by natural key. An item it finds gets the draft's title,
+   *  body, dates and dependencies and keeps its stored status and assignees;
+   *  the draft's status and assignees are used only for a new item. */
   createWorkItem(input: { item: PmWorkItemDraftLocal }): Promise<PmWorkItemLocal>;
   createWorkItemIfAbsent(input: {
     item: PmWorkItemDraftLocal;
@@ -746,7 +749,20 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // the connector-level idempotency, the lease is the concurrency control.
     const existing = await findRawByKey(draft.naturalKey);
     if (existing) {
-      return patchToDraft(existing.id, draft);
+      // An item that exists keeps its status and its assignees: a run or a
+      // person set them after the create (cinatra#6780). Only title, body, dates
+      // and dependencies follow the draft. The status is written back because it
+      // shares the metadata block with the dependencies, and the read-back
+      // compares with this written value; the assignees are not sent at all.
+      return patchToDraft(existing.id, {
+        naturalKey: draft.naturalKey,
+        title: draft.title,
+        body: draft.body,
+        status: toWorkItem(existing).status,
+        startDate: draft.startDate,
+        dueDate: draft.dueDate,
+        dependsOn: draft.dependsOn,
+      });
     }
     const created = await rest<PlaneWorkItem>(
       "POST",
