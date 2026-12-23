@@ -123,6 +123,9 @@ services:
       AWS_S3_BUCKET_NAME: uploads
       MINIO_ENDPOINT_SSL: "0"
       FILE_SIZE_LIMIT: "5242880"
+      # Webhooks. Plane refuses a target on a private address, when it saves the
+      # webhook and again when it sends, unless the host is named here.
+      WEBHOOK_ALLOWED_HOSTS: host.docker.internal
     depends_on:
       plane-db:
         condition: service_healthy
@@ -139,6 +142,11 @@ services:
     networks:
       plane:
         aliases: ["api"]
+    # `host.docker.internal` is this machine, so a webhook can reach a Cinatra
+    # that runs on it. The API checks the target, the worker sends to it. Docker
+    # Engine on Linux knows the name only through this mapping.
+    extra_hosts: &host-gateway
+      - "host.docker.internal:host-gateway"
     # The plane-backend image ships python3 (no curl/wget-with-spider here), so
     # the healthcheck must use python — a curl check is always-unhealthy.
     healthcheck:
@@ -166,6 +174,7 @@ services:
     command: ./bin/docker-entrypoint-worker.sh
     environment: *plane-app-env
     networks: ["plane"]
+    extra_hosts: *host-gateway
     depends_on:
       plane-api:
         condition: service_started
@@ -249,10 +258,6 @@ services:
       SITE_ADDRESS: ":80"
       LISTEN_HTTP_PORT: "80"
       LISTEN_HTTPS_PORT: "443"
-    # `host.docker.internal` is the host, so Plane webhooks can reach a Cinatra
-    # that runs on it.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       plane-web:
         condition: service_started
