@@ -1,5 +1,5 @@
 // The headless auto-connect reads its six values from the host's manifest-declared
-// override road when called without a record, and from the passed record otherwise.
+// override road.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,11 +73,11 @@ const REQUIRED = {
   adminPassword: "override-pw-1",
 };
 
-describe("runPlaneAutoConnect without a record (host override road)", () => {
+describe("runPlaneAutoConnect (host override road)", () => {
   it("P1 reads the values from the host member", async () => {
     bindDeps(() => ({ ...REQUIRED }));
     const spy = makeSpy();
-    const result = await runPlaneAutoConnect(undefined, options(spy));
+    const result = await runPlaneAutoConnect(options(spy));
     expect(spy).toHaveBeenCalled();
     expect(String(spy.mock.calls[0][0])).toMatch(/^http:\/\/plane\.override\.test\//);
     expect(result.note).toMatch(/could not be probed/);
@@ -86,7 +86,7 @@ describe("runPlaneAutoConnect without a record (host override road)", () => {
   it("P2 skips when the admin password is missing", async () => {
     bindDeps(() => ({ baseUrl: REQUIRED.baseUrl, adminEmail: REQUIRED.adminEmail }));
     const spy = makeSpy();
-    const result = await runPlaneAutoConnect(undefined, options(spy));
+    const result = await runPlaneAutoConnect(options(spy));
     expect(result.status).toBe("skipped");
     expect(result.connected).toBe(false);
     expect(spy).not.toHaveBeenCalled();
@@ -94,7 +94,7 @@ describe("runPlaneAutoConnect without a record (host override road)", () => {
 
   it("P3 names the three namespaced variables in the skip note", async () => {
     bindDeps(() => ({}));
-    const result = await runPlaneAutoConnect(undefined, options(makeSpy()));
+    const result = await runPlaneAutoConnect(options(makeSpy()));
     expect(result.status).toBe("skipped");
     expect(result.note).toContain(`${NS}PLANE_URL`);
     expect(result.note).toContain(`${NS}PLANE_ADMIN_EMAIL`);
@@ -107,14 +107,14 @@ describe("runPlaneAutoConnect without a record (host override road)", () => {
     process.env.PLANE_ADMIN_PASSWORD = "process-pw-4";
     bindDeps(() => ({}));
     const spy = makeSpy();
-    const result = await runPlaneAutoConnect(undefined, options(spy));
+    const result = await runPlaneAutoConnect(options(spy));
     expect(result.status).toBe("skipped");
     expect(spy).not.toHaveBeenCalled();
   });
 
   it("P5 skips softly when the deps slot is not bound", async () => {
     const spy = makeSpy();
-    const result = await runPlaneAutoConnect(undefined, options(spy));
+    const result = await runPlaneAutoConnect(options(spy));
     expect(result.status).toBe("skipped");
     expect(spy).not.toHaveBeenCalled();
   });
@@ -122,25 +122,9 @@ describe("runPlaneAutoConnect without a record (host override road)", () => {
   it("P6 skips softly when the deps carry no member", async () => {
     bindDeps();
     const spy = makeSpy();
-    const result = await runPlaneAutoConnect(undefined, options(spy));
+    const result = await runPlaneAutoConnect(options(spy));
     expect(result.status).toBe("skipped");
     expect(spy).not.toHaveBeenCalled();
-  });
-});
-
-describe("runPlaneAutoConnect with a record (development hook road)", () => {
-  it("P7 reads the record and ignores the member", async () => {
-    bindDeps(() => ({ baseUrl: "http://plane.override.test" }));
-    const spy = makeSpy();
-    await runPlaneAutoConnect(
-      {
-        PLANE_URL: "http://plane.record.test",
-        PLANE_ADMIN_EMAIL: "admin@record.test",
-        PLANE_ADMIN_PASSWORD: "record-pw-7",
-      },
-      options(spy),
-    );
-    expect(String(spy.mock.calls[0][0])).toMatch(/^http:\/\/plane\.record\.test\//);
   });
 });
 
@@ -160,7 +144,7 @@ describe("the entry's binding and manifest", () => {
     expect(resolveEnvOverrides).toHaveBeenCalledWith("@cinatra-ai/plane-connector");
   });
 
-  it("P9 the manifest declares the six namespaced overrides", () => {
+  it("P9 the manifest declares the seven namespaced overrides", () => {
     const manifest = JSON.parse(
       readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"),
     );
@@ -171,6 +155,7 @@ describe("the entry's binding and manifest", () => {
       [`${NS}PLANE_WORKSPACE_NAME`]: "settings:workspaceName",
       [`${NS}PLANE_WORKSPACE_SLUG`]: "settings:workspaceSlug",
       [`${NS}PLANE_PROJECT_ID`]: "settings:projectId",
+      [`${NS}PLANE_MCP_URL`]: "settings:mcpUrl",
     });
     expect(manifest.cinatra.requestedHostPorts).toEqual(["capabilities"]);
   });

@@ -661,9 +661,9 @@ export async function ensurePlaneTokenAttached(
 // ---------------------------------------------------------------------------
 // Headless entry (the prod invocation seam). Reads the deployment's values
 // through the host's manifest-declared override road and resolves the host-bound
-// deps slot — the in-connector replacement for the ops first-run script. The
-// development hook passes its own record. No host-contract change: the
-// deployment invokes this; the connector owns the mint logic.
+// deps slot — the in-connector replacement for the ops first-run script. No
+// host-contract change: the deployment and the development setup hook invoke
+// this; the connector owns the mint logic.
 // ---------------------------------------------------------------------------
 
 function readAutoConnectOverrides(): Record<string, string> {
@@ -675,19 +675,9 @@ function readAutoConnectOverrides(): Record<string, string> {
 }
 
 export async function runPlaneAutoConnect(
-  env?: Record<string, string | undefined>,
   overrides?: Partial<PlaneProvisionDeps>,
 ): Promise<PlaneAutoConnectResult> {
-  const values: Record<string, string | undefined> = env
-    ? {
-        baseUrl: env.PLANE_URL,
-        adminEmail: env.PLANE_ADMIN_EMAIL,
-        adminPassword: env.PLANE_ADMIN_PASSWORD,
-        workspaceName: env.PLANE_WORKSPACE_NAME,
-        workspaceSlug: env.PLANE_WORKSPACE_SLUG,
-        projectId: env.PLANE_PROJECT_ID,
-      }
-    : readAutoConnectOverrides();
+  const values: Record<string, string | undefined> = readAutoConnectOverrides();
   const baseUrl = (values.baseUrl ?? "").trim();
   const adminEmail = (values.adminEmail ?? "").trim();
   const adminPassword = values.adminPassword ?? "";
@@ -696,13 +686,11 @@ export async function runPlaneAutoConnect(
       status: "skipped",
       connected: false,
       minted: false,
-      note: env
-        ? "auto-connect env not set (PLANE_URL + PLANE_ADMIN_EMAIL + PLANE_ADMIN_PASSWORD). " +
-          "The manual-paste path in the connector setup page remains the fallback."
-        : "auto-connect overrides not set (CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_URL + " +
-          "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_ADMIN_EMAIL + " +
-          "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_ADMIN_PASSWORD). " +
-          "The manual-paste path in the connector setup page remains the fallback.",
+      note:
+        "auto-connect overrides not set (CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_URL + " +
+        "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_ADMIN_EMAIL + " +
+        "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_ADMIN_PASSWORD). " +
+        "The manual-paste path in the connector setup page remains the fallback.",
     };
   }
   const hostDeps = getPlaneDeps();
