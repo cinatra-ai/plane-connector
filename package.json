@@ -74,6 +74,8 @@
       "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_WORKSPACE_SLUG": "settings:workspaceSlug",
       "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_PROJECT_ID": "settings:projectId",
       "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_MCP_URL": "settings:mcpUrl"
-    }
+    },
+    "mcpPrimitivePrefixes": ["plane_"],
+    "uiSurface": "bundled-react"
   }
 }

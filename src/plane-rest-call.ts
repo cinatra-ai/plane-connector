@@ -26,6 +26,8 @@ import "server-only";
 //   - /work-items/ and /issues/ are ALIASES on 1.3.1 CE (same endpoint, same
 //     shape). /work-items/ is the forward-looking name and is used here.
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { getPlaneDeps, type PlaneInstanceConfig } from "./deps";
 
 export class PlaneRestError extends Error {
@@ -46,13 +48,37 @@ export class PlaneConfigError extends Error {
   }
 }
 
-/** Resolve the active Plane instance config + the decrypted PAT (in-process). */
-async function resolveInstance(): Promise<{
-  config: PlaneInstanceConfig;
-  pat: string;
-}> {
+type ResolvedPlaneInstance = { config: PlaneInstanceConfig; pat: string };
+
+// cinatra#6285: one tool call reads the configuration ONCE. Inside
+// `withPinnedPlaneInstance`, every `planeRest` call of that call uses the same
+// snapshot, so a project change in the middle cannot split its lookup, create
+// and read-back across two projects.
+const pinnedInstance = new AsyncLocalStorage<ResolvedPlaneInstance>();
+
+/** Run `run` with the instance configuration read once and pinned for every
+ *  Plane REST call it makes. Throws `PlaneConfigError` as `planeRest` does. */
+export async function withPinnedPlaneInstance<T>(
+  run: (config: PlaneInstanceConfig) => Promise<T>,
+): Promise<T> {
+  const resolved = await resolveInstance();
+  return pinnedInstance.run(resolved, () => run(resolved.config));
+}
+
+/** Resolve the active Plane instance config + the decrypted PAT (in-process),
+ *  or the snapshot pinned by `withPinnedPlaneInstance`. */
+async function resolveInstance(): Promise<ResolvedPlaneInstance> {
+  const pinned = pinnedInstance.getStore();
+  if (pinned) return pinned;
   const deps = getPlaneDeps();
-  const config = await deps.loadInstanceConfig();
+  let config: PlaneInstanceConfig | null;
+  try {
+    config = await deps.loadInstanceConfig();
+  } catch (err) {
+    throw new PlaneConfigError(
+      `Plane instance configuration could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   if (!config) {
     throw new PlaneConfigError(
       "Plane instance not configured — connect a Plane workspace + project via the connector setup page first.",

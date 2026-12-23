@@ -7,9 +7,33 @@ import {
   planeStatusHandler,
   planeInstancesListHandler,
   planeProjectsListHandler,
+  planeWorkItemCreateHandler,
+  planeWorkItemsListHandler,
+  WorkItemCreateToolSchema,
+  WorkItemsListSchema,
+  planeWorkItemCommentAddHandler,
+  planeWorkItemCloseHandler,
+  WorkItemCommentAddToolSchema,
+  WorkItemCloseSchema,
 } from "./handlers";
 
 const EmptySchema = z.object({});
+
+// cinatra#4515: these three tools state `outward: "none"`. None of them sends,
+// publishes, creates or changes anything in Plane or in any other outside
+// system. `plane_status` probes with a GET of one work item
+// (`planeStatusHandler` in `./handlers.ts`), `plane_projects_list` lists the
+// projects with a GET (`planeProjectsListHandler`), and `plane_instances_list`
+// reads the instance row stored in this instance
+// (`planeInstancesListHandler`). The statement lets the host tell
+// "does not act outward" from "nothing stated". It is a statement, not a
+// permission: the host still decides each tool by its own rules. A host older
+// than SDK ABI 2.9.0 cannot read the value and holds the tool during an agent
+// run. Spread from a constant so an SDK config type without the field still
+// accepts it.
+const NO_OUTWARD = { outward: "none" as const };
+
+const PUBLISHING_STEP = { passthroughStep: "publishing" as const };
 
 function jsonResult<T>(value: T) {
   return {
@@ -30,6 +54,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       description:
         "Report Plane connector health (instance reachability + auth probe). Parallel to twenty_status / wordpress_status.",
       inputSchema: EmptySchema,
+      ...NO_OUTWARD,
     },
     async () => jsonResult(await planeStatusHandler()),
   );
@@ -41,6 +66,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       description:
         "List configured Plane connector instances (base URL + workspace slug + chosen project id).",
       inputSchema: EmptySchema,
+      ...NO_OUTWARD,
     },
     async () => jsonResult(await planeInstancesListHandler()),
   );
@@ -52,8 +78,89 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       description:
         "List the concrete projects in the configured Plane workspace (id + identifier + name) for the explicit setup-time project mapping.",
       inputSchema: EmptySchema,
+      ...NO_OUTWARD,
     },
     async () => jsonResult(await planeProjectsListHandler()),
+  );
+
+  // cinatra#6285: the work-item tools. Each acts only in the configured Plane
+  // project, through the existing work-item store (see the handlers).
+  // `plane_work_item_create` states `outward: {}`: it creates a work item in
+  // Plane, an outside system the project's people see. It takes free text and
+  // no stored Cinatra item, so it names no subject. `plane_work_items_list`
+  // only reads and states `outward: "none"`. The statements are written in each
+  // tool object, without a spread. The registered input schema admits unknown
+  // fields (`.loose()`), so they reach the handler, whose strict check refuses
+  // them with a structured `validation` refusal; the declared fields are still
+  // checked against their types before the handler runs.
+  //
+  // The create tool also declares `passthroughStep: "publishing"` (the
+  // wordpress_site_tool_write pattern, cinatra#3745): the host serves it to a
+  // flow step without a model only as a declared publishing step whose card a
+  // person released, once per released decision. Such a step gives its
+  // arguments as text, so the create object may arrive as `itemJson`. Spread
+  // from a constant: the SDK config type has no such field, and a host that
+  // does not read it ignores it.
+  server.registerTool(
+    "plane_work_item_create",
+    {
+      title: "plane_work_item_create",
+      description:
+        "Create a work item in the configured Plane project, keyed by `naturalKey`. Give the fields, or the whole object as the JSON text `itemJson` (not both). If an item with that key already exists, it is returned unchanged with `created: false` and nothing is written. Calls for the same key run one at a time within one Cinatra process; two processes creating the same key at the same moment can still make two items.",
+      inputSchema: WorkItemCreateToolSchema,
+      outward: {},
+      ...PUBLISHING_STEP,
+    },
+    async (raw) => planeWorkItemCreateHandler(raw),
+  );
+
+  server.registerTool(
+    "plane_work_items_list",
+    {
+      title: "plane_work_items_list",
+      description:
+        "List the work items Cinatra manages in the configured Plane project (natural key, title, status, dates, assignees, dependencies).",
+      inputSchema: WorkItemsListSchema.loose(),
+      outward: "none",
+    },
+    async (raw) => planeWorkItemsListHandler(raw),
+  );
+
+  // cinatra#6303: comment and close. Each changes an item in Plane, which the
+  // project's people see, so each states `outward: {}` (free text, no stored
+  // Cinatra item, so no subject). Each addresses the item only by an exact
+  // natural-key match; the registered schema is `.loose()` and the handler's
+  // strict check refuses unknown fields.
+  //
+  // Both also declare `passthroughStep: "publishing"` (cinatra#6285), as the
+  // create tool does: a flow step without a model may call them only as a
+  // declared publishing step whose card a person released, and the host builds
+  // each argument from the card's released values and refuses any other. Their
+  // arguments are plain text fields, so no text form of the object is needed.
+  server.registerTool(
+    "plane_work_item_comment_add",
+    {
+      title: "plane_work_item_comment_add",
+      description:
+        "Add a plain-text comment to the work item with this `naturalKey` in the configured Plane project. The text is not read as HTML. An unknown or ambiguous key is refused before any write.",
+      inputSchema: WorkItemCommentAddToolSchema,
+      outward: {},
+      ...PUBLISHING_STEP,
+    },
+    async (raw) => planeWorkItemCommentAddHandler(raw),
+  );
+
+  server.registerTool(
+    "plane_work_item_close",
+    {
+      title: "plane_work_item_close",
+      description:
+        "Close the work item with this `naturalKey` in the configured Plane project, as `done` (the default) or `cancelled`. An unknown or ambiguous key is refused before any write.",
+      inputSchema: WorkItemCloseSchema.loose(),
+      outward: {},
+      ...PUBLISHING_STEP,
+    },
+    async (raw) => planeWorkItemCloseHandler(raw),
   );
 }
 

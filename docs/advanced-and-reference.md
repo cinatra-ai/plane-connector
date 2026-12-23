@@ -45,6 +45,28 @@ The connector exposes these primitives over MCP for inspection and diagnostics:
 - `plane_instances_list` — list configured Plane instances.
 - `plane_projects_list` — list the projects the configured token can reach.
 
+It also exposes work-item tools for agents. Each acts only in the configured
+project; an unknown input field is refused:
+
+- `plane_work_item_create` — create the item for a natural key. An existing
+  item with that key is returned unchanged; nothing is written over it. Calls
+  for the same key run one at a time within one Cinatra process; two processes
+  creating the same key at the same moment can still make two items. The
+  object may also be given as one JSON text, `itemJson` (not together with the
+  fields), so a flow step without a model can call it as a publishing step.
+  States that it acts outward.
+- `plane_work_items_list` — list the items Cinatra manages in the project.
+  States that it does not act outward.
+- `plane_work_item_comment_add` — add a plain-text comment (not read as HTML)
+  to the item with a natural key. A flow step without a model can call it as a
+  publishing step. States that it acts outward.
+- `plane_work_item_close` — close the item with a natural key as done or
+  cancelled. A flow step without a model can call it as a publishing step.
+  States that it acts outward.
+
+Comment and close address only the item whose key is exactly the given key; an
+unknown or ambiguous key is refused before any write.
+
 ## Host compatibility reference
 
 - **Plane:** self-hosted Plane CE, verified against **v1.3.1**. Authentication is
