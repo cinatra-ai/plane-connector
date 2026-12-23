@@ -1,0 +1,302 @@
+# Plane and its MCP bridge for local development and demos of this connector.
+# Never for production: every login below is a fixed development value.
+#
+#   docker compose -f dev-services/compose.yml up -d --wait
+#
+# Plane then answers on http://localhost:3400. How to start the bridge, change
+# the ports and remove everything: README.md, "Development services".
+#
+# The services follow Plane's own Community Edition compose
+# (github.com/makeplane/plane, deployments/cli/community); Plane is v1.3.1.
+# Only the proxy and the bridge publish a port, on the loopback interface.
+#
+# Plane migrates its database when it starts. Every image is therefore bound to
+# a fixed release, never to a moving tag. PLANE_TAG selects another release; it
+# replaces the whole `tag@digest`.
+#
+# The connector's development hook (src/dev-setup.ts) looks for the container
+# `cinatra-plane-proxy-1` and for port 3400. With another container prefix or
+# port the services run, and you enter the connection on the setup page.
+name: cinatra-plane-dev
+
+services:
+  plane-db:
+    image: postgres:15.7-alpine
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-db-1
+    command: postgres -c 'max_connections=1000'
+    environment:
+      POSTGRES_USER: plane
+      POSTGRES_DB: plane
+      POSTGRES_PASSWORD: plane
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - plane-pgdata:/var/lib/postgresql/data
+    networks: ["plane"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U plane -d plane"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  plane-redis:
+    image: valkey/valkey:7.2.11-alpine
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-redis-1
+    volumes:
+      - plane-redisdata:/data
+    networks: ["plane"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  plane-mq:
+    image: rabbitmq:3.13.6-management-alpine
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-mq-1
+    environment:
+      RABBITMQ_DEFAULT_USER: plane
+      RABBITMQ_DEFAULT_PASS: plane
+      RABBITMQ_DEFAULT_VHOST: plane
+    volumes:
+      - plane-rabbitmq:/var/lib/rabbitmq
+    networks: ["plane"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  plane-minio:
+    # The S3 store Plane's own compose uses since the MinIO images left Docker
+    # Hub: a maintained fork that takes the same command and variables. A dated
+    # release, bound by digest (multi-arch, amd64 and arm64). At a change:
+    # `docker buildx imagetools inspect pgsty/silo:<RELEASE.tag>`.
+    image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z@sha256:635197cb9f36d01bee221d34d1c7d7960f6a95c48b0b6c01d99cd13bdae51a46
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-minio-1
+    command: server /export --console-address ":9090"
+    environment:
+      MINIO_ROOT_USER: access-key
+      MINIO_ROOT_PASSWORD: secret-key
+    volumes:
+      - plane-uploads:/export
+    networks: ["plane"]
+
+  plane-migrator:
+    image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-migrator-1
+    restart: "no"
+    command: ./bin/docker-entrypoint-migrator.sh
+    networks: ["plane"]
+    environment: &plane-app-env
+      # App
+      WEB_URL: http://localhost:${PLANE_DEV_HTTP_PORT:-3400}
+      DEBUG: "0"
+      CORS_ALLOWED_ORIGINS: http://localhost:${PLANE_DEV_HTTP_PORT:-3400}
+      GUNICORN_WORKERS: "1"
+      SECRET_KEY: ${PLANE_SECRET_KEY:-60gp0byfz2dvffa45cxl20p1scy9xbpf6d8c5y0geejgkyp1b5}
+      API_KEY_RATE_LIMIT: "600/minute"
+      # Postgres. Plane builds the connection string from these parts when
+      # DATABASE_URL is unset, so no string with a password is written here.
+      PGHOST: plane-db
+      POSTGRES_HOST: plane-db
+      PGDATABASE: plane
+      POSTGRES_USER: plane
+      POSTGRES_PASSWORD: plane
+      POSTGRES_DB: plane
+      POSTGRES_PORT: "5432"
+      # Redis
+      REDIS_HOST: plane-redis
+      REDIS_PORT: "6379"
+      REDIS_URL: redis://plane-redis:6379/
+      # RabbitMQ. Plane builds the broker URL from these parts too.
+      RABBITMQ_HOST: plane-mq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: plane
+      RABBITMQ_PASSWORD: plane
+      RABBITMQ_VHOST: plane
+      # MinIO / S3
+      USE_MINIO: "1"
+      AWS_REGION: ""
+      AWS_ACCESS_KEY_ID: access-key
+      AWS_SECRET_ACCESS_KEY: secret-key
+      AWS_S3_ENDPOINT_URL: http://plane-minio:9000
+      AWS_S3_BUCKET_NAME: uploads
+      MINIO_ENDPOINT_SSL: "0"
+      FILE_SIZE_LIMIT: "5242880"
+    depends_on:
+      plane-db:
+        condition: service_healthy
+      plane-redis:
+        condition: service_healthy
+
+  plane-api:
+    image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-api-1
+    command: ./bin/docker-entrypoint-api.sh
+    environment: *plane-app-env
+    # The proxy (caddy) dials the bare upstream name `api`; alias this service to
+    # it on the dedicated `plane` network (service name is `plane-api`).
+    networks:
+      plane:
+        aliases: ["api"]
+    # The plane-backend image ships python3 (no curl/wget-with-spider here), so
+    # the healthcheck must use python — a curl check is always-unhealthy.
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/instances/', timeout=4).status==200 else 1)\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      plane-db:
+        condition: service_healthy
+      plane-redis:
+        condition: service_healthy
+      plane-mq:
+        condition: service_healthy
+      plane-migrator:
+        condition: service_completed_successfully
+
+  plane-worker:
+    image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-worker-1
+    command: ./bin/docker-entrypoint-worker.sh
+    environment: *plane-app-env
+    networks: ["plane"]
+    depends_on:
+      plane-api:
+        condition: service_started
+
+  plane-beat-worker:
+    image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-beat-1
+    command: ./bin/docker-entrypoint-beat.sh
+    environment: *plane-app-env
+    networks: ["plane"]
+    depends_on:
+      plane-api:
+        condition: service_started
+
+  plane-live:
+    image: makeplane/plane-live:${PLANE_TAG:-v1.3.1@sha256:2073b6950a394545ea1db6ed4157e951ad5a6e1881e74f4f9238ace6c35bbf3d} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-live-1
+    environment:
+      # The proxy routes `/live/` here by the bare name `live`; the upstream
+      # api is reachable by its alias `api` on the `plane` network.
+      API_BASE_URL: http://api:8000
+      LIVE_SERVER_SECRET_KEY: ${PLANE_LIVE_SECRET_KEY:-2FiJk1U2aiVPEQtzLehYGlTSnTnrs7LW}
+      REDIS_HOST: plane-redis
+      REDIS_PORT: "6379"
+      REDIS_URL: redis://plane-redis:6379/
+    networks:
+      plane:
+        aliases: ["live"]
+    depends_on:
+      plane-api:
+        condition: service_started
+
+  plane-web:
+    image: makeplane/plane-frontend:${PLANE_TAG:-v1.3.1@sha256:c178fd85c4588165262cfe748bd103fdeccebbbab827c53e71b9ce32fff84f86} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-web-1
+    networks:
+      plane:
+        aliases: ["web"]
+    depends_on:
+      plane-api:
+        condition: service_started
+      plane-worker:
+        condition: service_started
+
+  plane-space:
+    image: makeplane/plane-space:${PLANE_TAG:-v1.3.1@sha256:e08c2c8741ae6f81a9326dc9201e7e09c0c411b87a20198f9ea9e5cf2fae3488} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-space-1
+    networks:
+      plane:
+        aliases: ["space"]
+    depends_on:
+      plane-api:
+        condition: service_started
+      plane-web:
+        condition: service_started
+
+  plane-admin:
+    image: makeplane/plane-admin:${PLANE_TAG:-v1.3.1@sha256:ff9219127a2c2c4a4bb066d6a0e25a5fc6a11204cf8484b521dada53d696fe43} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-admin-1
+    networks:
+      plane:
+        aliases: ["admin"]
+    depends_on:
+      plane-api:
+        condition: service_started
+      plane-web:
+        condition: service_started
+
+  plane-proxy:
+    image: makeplane/plane-proxy:${PLANE_TAG:-v1.3.1@sha256:b4f8bb6998052dcd1488171a90d473674cefbc6ec77114d5095b48c805f4ad27} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-proxy-1
+    networks: ["plane"]
+    # LOOPBACK ONLY: the one published port of Plane itself. The proxy passes
+    # requests on to web, space, admin, api and live.
+    ports:
+      - "127.0.0.1:${PLANE_DEV_HTTP_PORT:-3400}:80"
+    environment:
+      FILE_SIZE_LIMIT: "5242880"
+      BUCKET_NAME: uploads
+      APP_DOMAIN: localhost:${PLANE_DEV_HTTP_PORT:-3400}
+      SITE_ADDRESS: ":80"
+      LISTEN_HTTP_PORT: "80"
+      LISTEN_HTTPS_PORT: "443"
+    # `host.docker.internal` is the host, so Plane webhooks can reach a Cinatra
+    # that runs on it.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      plane-web:
+        condition: service_started
+      plane-api:
+        condition: service_started
+      plane-space:
+        condition: service_started
+      plane-admin:
+        condition: service_started
+      plane-live:
+        condition: service_started
+
+  # The MCP bridge: Plane's own MCP server behind mcp-proxy (see plane-mcp/).
+  # It needs a Plane access token, which exists only after Plane runs, so it has
+  # a profile of its own and starts in a second step. The token stays in the env
+  # file. The file is optional so that `docker compose config` works before it
+  # exists.
+  plane-mcp:
+    build:
+      context: ./plane-mcp
+    image: cinatra/plane-mcp-bridge:dev
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-mcp-1
+    profiles: ["mcp"]
+    # On the `plane` network, so it reaches the Plane API as http://api:8000.
+    networks: ["plane"]
+    # LOOPBACK ONLY: the bridge answers without a login.
+    ports:
+      - "127.0.0.1:${PLANE_DEV_MCP_PORT:-3450}:8211"
+    env_file:
+      - path: ${PLANE_DEV_MCP_ENV_FILE:-./.env.bridge}
+        required: false
+    restart: unless-stopped
+    depends_on:
+      plane-api:
+        condition: service_healthy
+
+volumes:
+  plane-pgdata:
+  plane-redisdata:
+  plane-rabbitmq:
+  plane-uploads:
+
+networks:
+  # Plane's proxy dials fixed names (api, web, space, admin, live). They are
+  # aliases on this network.
+  plane:
+    driver: bridge
