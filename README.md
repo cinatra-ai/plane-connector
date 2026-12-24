@@ -8,30 +8,9 @@ Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (pr
 
 **Failure modes:** A missing or wrong token returns 401 (no header) or 403 (invalid key). A non-member workspace or unknown project id returns 403. Use `plane_status` (MCP) to probe the connection after setup.
 
-**Development:** `pnpm test` runs the Vitest suite; `node extension-kind-gate.mjs` validates the extension manifest and README locally.
+**Development:** `pnpm test` runs the Vitest suite; `node extension-kind-gate.mjs` validates the extension manifest and README locally. See `cinatra/dev/`.
 
 **Documentation:** the full integration hub lives at [docs.cinatra.ai/integrations/plane](https://docs.cinatra.ai/integrations/plane/). The same pages are in `docs/`.
-
-## Development services
-
-`cinatra/dev/services/compose.yml` starts Plane CE v1.3.1 for local work on this connector. It needs Docker, about 2 GB of free memory and a multi-GB image download on the first start. Every login in the file is a fixed development value, so never use it for production.
-
-1. Start: `docker compose -f cinatra/dev/services/compose.yml up -d --wait`. Plane answers on `http://localhost:3400` and Plane's own MCP tools on `http://localhost:3450/mcp`. The demo setup of Cinatra (`make setup-demo`) starts the same file, because `package.json` names it in `cinatra.devServices`.
-2. Sign in as `demo-admin@plane.localhost` with the password `Cinatra-demo-plane-0`. The one-shot service `plane-bootstrap` creates this administrator, the workspace `acme`, a project with three work items, and the access token of the MCP bridge. It runs at every start and leaves alone what you change or delete.
-3. Stop: `docker compose -f cinatra/dev/services/compose.yml down`. Add `-v` to delete the data too.
-
-At a development start Cinatra signs in with the same login, so the connector shows "Connected" by itself. It does not replace a saved connection to another Plane.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `PLANE_DEV_HTTP_PORT` | `3400` | Port of Plane on this machine |
-| `PLANE_DEV_MCP_PORT` | `3450` | Port of the MCP bridge on this machine |
-| `PLANE_DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name |
-| `PLANE_TAG` | the pinned release | Another Plane release |
-
-The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
-
-Cinatra's development setup finds Plane by the container name `cinatra-plane-proxy-1` and the ports 3400 and 3450. With another prefix or port, enter the connection on the setup page. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.
 
 ## Works with
 

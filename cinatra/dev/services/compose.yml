@@ -5,7 +5,7 @@
 #
 # Plane then answers on http://localhost:3400 and its MCP bridge on
 # http://localhost:3450/mcp. How to sign in, change the ports and remove
-# everything: README.md, "Development services". Cinatra's demo setup starts this
+# everything: cinatra/dev/README.md. Cinatra's demo setup starts this
 # file too (`cinatra.devServices` in package.json) and permits only the keys that
 # its scripts/dev-services.mjs lists.
 #
