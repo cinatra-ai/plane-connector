@@ -18,6 +18,7 @@ type Service = {
   ports?: Port[];
   extra_hosts?: string[];
   environment?: Record<string, string>;
+  env_file?: unknown;
 };
 
 const text = readFileSync(join(__dirname, "../../dev-services/compose.yml"), "utf8");
@@ -65,6 +66,10 @@ describe("dev-services/compose.yml", () => {
       ["plane-mcp", "127.0.0.1:3450:8211"],
     ]);
     for (const [name, s] of Object.entries(services)) expect(s.network_mode, name).toBeUndefined();
+  });
+
+  it("writes out the path of the bridge's env file: Cinatra's demo setup refuses a variable there", () => {
+    expect(services["plane-mcp"].env_file).toEqual([{ path: "./.env.bridge", required: false }]);
   });
 
   it("lets the services that check and send webhooks reach the host", () => {

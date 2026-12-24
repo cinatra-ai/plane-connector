@@ -26,7 +26,6 @@ Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (pr
 | `PLANE_DEV_HTTP_PORT` | `3400` | Port of Plane on this machine |
 | `PLANE_DEV_MCP_PORT` | `3450` | Port of the MCP bridge on this machine |
 | `PLANE_DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name |
-| `PLANE_DEV_MCP_ENV_FILE` | `./.env.bridge` | Env file of the bridge, relative to `dev-services/` |
 | `PLANE_TAG` | the pinned release | Another Plane release |
 
 Cinatra's development setup finds Plane by the container name `cinatra-plane-proxy-1` and port 3400. With another prefix or port, enter the connection on the setup page. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.
