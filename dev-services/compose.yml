@@ -274,7 +274,7 @@ services:
   # It needs a Plane access token, which exists only after Plane runs, so it has
   # a profile of its own and starts in a second step. The token stays in the env
   # file. The file is optional so that `docker compose config` works before it
-  # exists.
+  # exists. Its path is written out: Cinatra's demo setup refuses a variable there.
   plane-mcp:
     build:
       context: ./plane-mcp
@@ -287,7 +287,7 @@ services:
     ports:
       - "127.0.0.1:${PLANE_DEV_MCP_PORT:-3450}:8211"
     env_file:
-      - path: ${PLANE_DEV_MCP_ENV_FILE:-./.env.bridge}
+      - path: ./.env.bridge
         required: false
     restart: unless-stopped
     depends_on:
