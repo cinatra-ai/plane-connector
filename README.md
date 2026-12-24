@@ -16,10 +16,11 @@ Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (pr
 
 `cinatra/dev/services/compose.yml` starts Plane CE v1.3.1 for local work on this connector. It needs Docker, about 2 GB of free memory and a multi-GB image download on the first start. Every login in the file is a fixed development value, so never use it for production.
 
-1. Start Plane and wait until it is ready: `docker compose -f cinatra/dev/services/compose.yml up -d --wait`. Plane answers on `http://localhost:3400`.
-2. To offer Plane's own MCP tools too, open `http://localhost:3400/god-mode/`, create the administrator, then create a workspace in Plane and mint a token under **Profile → API Tokens**. Write three lines to `cinatra/dev/services/.env.bridge` (git ignores the file): `PLANE_API_KEY=<the token>`, `PLANE_WORKSPACE_SLUG=<the slug>` and `PLANE_BASE_URL=http://api:8000`.
-3. Start the bridge: `docker compose -f cinatra/dev/services/compose.yml --profile mcp up -d --build --wait`. It serves MCP on `http://localhost:3450/mcp`. The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
-4. Stop: `docker compose -f cinatra/dev/services/compose.yml --profile mcp down`. Add `-v` to delete the data too.
+1. Start: `docker compose -f cinatra/dev/services/compose.yml up -d --wait`. Plane answers on `http://localhost:3400` and Plane's own MCP tools on `http://localhost:3450/mcp`. The demo setup of Cinatra (`make setup-demo`) starts the same file, because `package.json` names it in `cinatra.devServices`.
+2. Sign in as `demo-admin@plane.localhost` with the password `Cinatra-demo-plane-0`. The one-shot service `plane-bootstrap` creates this administrator, the workspace `acme`, a project with three work items, and the access token of the MCP bridge. It runs at every start and leaves alone what you change or delete.
+3. Stop: `docker compose -f cinatra/dev/services/compose.yml down`. Add `-v` to delete the data too.
+
+At a development start Cinatra signs in with the same login, so the connector shows "Connected" by itself. It does not replace a saved connection to another Plane.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -28,7 +29,9 @@ Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (pr
 | `PLANE_DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name |
 | `PLANE_TAG` | the pinned release | Another Plane release |
 
-Cinatra's development setup finds Plane by the container name `cinatra-plane-proxy-1` and port 3400. With another prefix or port, enter the connection on the setup page. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.
+The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
+
+Cinatra's development setup finds Plane by the container name `cinatra-plane-proxy-1` and the ports 3400 and 3450. With another prefix or port, enter the connection on the setup page. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.
 
 ## Works with
 

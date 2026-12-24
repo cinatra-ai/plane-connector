@@ -17,7 +17,7 @@
 //     (literal tool names) with `allowedCatalogTools: null` — the INVERSE of
 //     Twenty.
 //   - MCP BRIDGE: Plane CE itself is NOT an MCP server; the FastMCP bridge is a
-//     SEPARATE process and is NOT in the community compose. We therefore wire
+//     SEPARATE process (service `plane-mcp` of our compose file). We wire
 //     an enabled row ONLY when a real bridge URL answers
 //     `tools/list` — never a misleading row pointing at a non-existent endpoint.
 //   - PAT MINT: minted via the USER-level `POST /api/users/api-tokens/`, which
@@ -27,17 +27,16 @@
 //     (`./plane-provision`, plane-connector#40/#41; version-gated to Plane CE
 //     1.3.1, reuse-first, validate-before-persist, never-throw).
 //
-// DEMO AUTO-CONNECT (cinatra#1238; owner ruling 2026-07-23 (groganz) — Plane
-// posture is AUTOMATIC, the manual-PAT carve-out is withdrawn). When the demo
-// bring-up has set the manifest-declared overrides (`cinatra.envOverrides`) for
-// the base URL and the instance-admin credentials, this hook first
-// runs `runPlaneAutoConnect` to headlessly mint + validate + persist a Plane
-// connector config, so the connector shows "Connected" with NO manual paste.
-// A plain dev boot with those vars unset is a NO-OP for that step (the
-// manual-paste path in the setup page remains) and the row-wiring below is
-// unchanged. The two facets are independent: the persisted config drives the
-// connector's REST PM-sync + "Connected" state; the row below exposes the MCP
-// bridge tools to agents when the declared MCP bridge URL answers.
+// DEMO AUTO-CONNECT (cinatra#1238, cinatra#5374). The connector's own demo
+// services (`cinatra.devServices`, cinatra/dev/services/compose.yml) have a fixed
+// development login. When their container runs, this hook signs in with it
+// (`runPlaneAutoConnect`), mints and validates a token and saves the connector
+// config, so the connector shows "Connected" with NO manual paste. The
+// manifest-declared overrides (`cinatra.envOverrides`) for the base URL and the
+// administrator name another Plane; then the fixed login is not used. Without
+// either, the manual-paste path in the setup page remains. The two facets are
+// independent: the persisted config drives the connector's REST PM-sync +
+// "Connected" state; the row below exposes the MCP bridge tools to agents.
 //
 // ENVIRONMENT: this hook reads no process environment. The host resolves the
 // values the manifest declares (`resolveEnvOverrides` on
@@ -59,7 +58,10 @@ import type {
 // module in THIS package — NOT a host peer, so the host-peer value-import ban
 // does not apply). `runPlaneAutoConnect` is reuse-first, version-gated to Plane
 // CE 1.3.1, validate-before-persist, and never-throws.
-import { runPlaneAutoConnect } from "./plane-provision";
+import { runPlaneAutoConnect, type PlaneDevLogin } from "./plane-provision";
+
+/** The compose file of the demo services, named in every hint. */
+const COMPOSE_FILE = "cinatra/dev/services/compose.yml in the plane-connector folder";
 
 export const LOCAL_PLANE = {
   containerName: "cinatra-plane-proxy-1",
@@ -69,13 +71,13 @@ export const LOCAL_PLANE = {
   healthPath: "/api/instances/",
   rowId: "plane-workspace",
   rowLabel: "Plane (local dev)",
-  // Optional separate MCP bridge: the official Plane MCP server
+  // The MCP bridge of the same compose file: the official Plane MCP server
   // (makeplane/plane-mcp-server) in single-tenant stdio mode (holds the PAT +
-  // workspace slug from env) fronted by mcp-proxy so it serves MCP
-  // Streamable-HTTP on loopback. Not part of the community compose — the demo
-  // `--profile plane-mcp` brings it up and sets this URL; wired only when it
-  // answers the MCP handshake with a real Plane tool. The name the manifest
-  // declares for `settings:mcpUrl`; used in messages only.
+  // workspace slug) fronted by mcp-proxy so it serves MCP Streamable-HTTP on
+  // loopback. Wired only when it answers the MCP handshake with a real Plane tool.
+  mcpUrl: "http://localhost:3450/mcp",
+  // Names another bridge. The name the manifest declares for `settings:mcpUrl`;
+  // used in messages only.
   mcpUrlEnvVar: "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_MCP_URL",
   // Layer-A native-tool allowlist (DIRECT tool names; `allowedCatalogTools`
   // stays null). Read + work-item write verbs the PM-sync port needs.
@@ -89,6 +91,17 @@ export const LOCAL_PLANE = {
     "search_work_items",
   ] as string[],
 } as const;
+
+/** The login `plane-bootstrap` of the compose file creates. A development value, not a secret. */
+export const DEV_LOGIN: PlaneDevLogin = {
+  baseUrl: LOCAL_PLANE.serverUrl,
+  adminEmail: "demo-admin@plane.localhost",
+  adminPassword: "Cinatra-demo-plane-0",
+  workspaceName: "ACME Group",
+  workspaceSlug: "acme",
+  // Plane adds a project of its own to every new workspace; the demo content is in this one.
+  projectIdentifier: "DEMO",
+};
 
 export type PlaneDevSetupDeps = {
   registry: Pick<HostExternalMcpRegistryService, "getServerById" | "upsertServer">;
@@ -271,14 +284,15 @@ export async function probePlaneMcpBridge(url: string): Promise<number | null> {
 /**
  * The Plane auto-setup body (exported for tests; `runDevSetup` wraps it with
  * capability resolution). Wires an enabled `external_mcp_servers` row ONLY
- * when a real Plane MCP bridge (`deps.mcpUrl`) answers `tools/list`; otherwise
+ * when a real Plane MCP bridge (`deps.mcpUrl`, by default the one of our compose
+ * file) answers `tools/list`; otherwise
  * logs a one-time setup hint and skips the row.
  */
 export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<ExtensionDevSetupStatus> {
   if (!deps.helpers.probeDockerContainer(LOCAL_PLANE.containerName)) {
     return {
       status: "skipped",
-      reason: `${LOCAL_PLANE.containerName} not running (run docker compose --profile plane up -d)`,
+      reason: `${LOCAL_PLANE.containerName} not running (start ${COMPOSE_FILE}: docker compose -f <file> up -d --wait)`,
     };
   }
   // Plane's proxy + api take a while to settle behind first-boot migrations;
@@ -290,47 +304,27 @@ export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<Exte
     };
   }
 
-  // The hint operators need when the demo auto-connect was NOT driven (a plain
-  // dev boot with no instance-admin credentials in the env): the connector-
-  // config auto-connect above is a no-op then, so the agent path still needs a
-  // one-time sign-up + PAT paste. Logged once per boot (idempotent rows don't
-  // re-log this). In a demo install the auto-connect already persisted a
-  // validated config, so this is purely the manual-fallback breadcrumb.
+  // For a Plane that has another administrator than the fixed development login.
   const setupHint =
     `Plane is up at ${LOCAL_PLANE.serverUrl}. ` +
-    `If it is not already Connected (a demo install auto-connects it), one-time manual setup: ` +
-    `(1) create the first user at ${LOCAL_PLANE.serverUrl}, ` +
+    `If the connector does not show Connected, this Plane has an administrator of its own. Connect it by hand: ` +
+    `(1) sign in at ${LOCAL_PLANE.serverUrl}, ` +
     `(2) mint a PAT (Profile → API tokens) and note your workspace slug + a project, ` +
-    `(3) paste them into the Plane connector setup page. ` +
-    `Plane uses X-API-Key auth (not a Bearer) — the headless mint is driven over ` +
-    `Plane's CSRF sign-in by the connector's auto-connect when the demo provides admin creds.`;
+    `(3) paste them into the Plane connector setup page.`;
 
   // Only wire an enabled MCP row when a REAL Plane MCP bridge answers tools/list.
-  // The community compose ships no bridge, so the common path skips the row.
-  const mcpUrl = deps.mcpUrl?.trim();
-  if (!mcpUrl) {
-    deps.log(
-      `${setupHint} (No ${LOCAL_PLANE.mcpUrlEnvVar} set — the optional Plane MCP bridge ` +
-        `(makeplane/plane-mcp-server via mcp-proxy) is not part of the community compose; ` +
-        `bring it up with \`docker compose --profile plane-mcp up -d\` and set ${LOCAL_PLANE.mcpUrlEnvVar} ` +
-        `to its Streamable-HTTP endpoint to expose Plane tools to agents. A demo install does this for you.)`,
-    );
-    return {
-      status: "skipped",
-      reason: `Plane up; no ${LOCAL_PLANE.mcpUrlEnvVar} configured (no MCP bridge to wire — server-side PM-sync REST port is unaffected)`,
-    };
-  }
+  const mcpUrl = deps.mcpUrl?.trim() || LOCAL_PLANE.mcpUrl;
 
   // The address may carry a credential, so no message prints it: each names the variable instead.
   const toolCount = await probePlaneMcpBridge(mcpUrl);
   if (toolCount === null) {
     deps.log(
-      `${setupHint} (the address in ${LOCAL_PLANE.mcpUrlEnvVar} did not answer tools/list — not wiring a row ` +
-        `that points at an unreachable/non-MCP endpoint.)`,
+      `${setupHint} (No Plane MCP bridge answered tools/list, so no row was wired. The service plane-mcp of ` +
+        `${COMPOSE_FILE} serves it at ${LOCAL_PLANE.mcpUrl}; ${LOCAL_PLANE.mcpUrlEnvVar} names another one.)`,
     );
     return {
       status: "skipped",
-      reason: `Plane up; the address in ${LOCAL_PLANE.mcpUrlEnvVar} did not answer tools/list`,
+      reason: "Plane up; no Plane MCP bridge answered tools/list (server-side PM-sync REST port is unaffected)",
     };
   }
 
@@ -390,21 +384,20 @@ function isRegistryService(impl: unknown): impl is HostExternalMcpRegistryServic
 }
 
 /**
- * Demo auto-connect (cinatra#1238; owner ruling 2026-07-23 (groganz)). When the
- * demo bring-up has set the manifest-declared overrides for the base URL and the
- * instance-admin credentials (resolved by the host), headlessly mint,
- * validate, and persist a Plane connector config through the connector's OWN
- * proven `runPlaneAutoConnect` (#40/#41) so the connector shows "Connected" with
- * no manual paste. A plain dev boot (those vars unset) is a soft no-op.
+ * Demo auto-connect (cinatra#1238, cinatra#5374): mint, validate and persist a
+ * Plane connector config through the connector's OWN proven `runPlaneAutoConnect`
+ * (#40/#41), so the connector shows "Connected" with no manual paste. It signs in
+ * with the manifest-declared overrides, or with `devLogin` when none is set.
+ * Without either it is a soft no-op.
  *
  * NEVER-THROW boundary: `runPlaneAutoConnect` is already soft-fail, but its
  * host-deps resolution (`getPlaneDeps()`) can throw when the connector's deps
  * slot is not yet bound; catch that so the dev hook can never reject. SECRET
  * BOUNDARY: only the fixed status + sha256 fingerprint (never a token) is logged.
  */
-export async function autoConnectPlaneConfig(log: (message: string) => void): Promise<void> {
+export async function autoConnectPlaneConfig(log: (message: string) => void, devLogin?: PlaneDevLogin): Promise<void> {
   try {
-    const result = await runPlaneAutoConnect();
+    const result = await runPlaneAutoConnect(undefined, devLogin);
     // `note`/`fingerprint`/`version` are all secret-free (fixed labels + a
     // 12-hex sha256 fingerprint) — safe to surface.
     const fp = result.fingerprint ? ` fp=${result.fingerprint}` : "";
@@ -431,13 +424,23 @@ function resolveMcpUrl(ctx: ExtensionDevSetupContext): string | undefined {
   }
 }
 
+/** Whether the container of our compose file runs and is the one behind
+ *  `LOCAL_PLANE.serverUrl`. The fixed login goes nowhere else: with another
+ *  published port, a different Plane may answer at that address. The compose file
+ *  hands the published port to the proxy as APP_DOMAIN. */
+function isOurPlaneAtDefaultAddress(helpers: ExtensionDevSetupContext["helpers"]): boolean {
+  if (!helpers.probeDockerContainer(LOCAL_PLANE.containerName)) return false;
+  const domain = helpers.dockerExecCapture(LOCAL_PLANE.containerName, ["printenv", "APP_DOMAIN"]);
+  return domain.code === 0 && domain.out.trim() === new URL(LOCAL_PLANE.serverUrl).host;
+}
+
 /** The `cinatra.devSetup` entry point the host's dev-only shell invokes. */
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
   // Facet 1 (owner ruling — AUTOMATIC connection): headlessly ensure a
   // persisted, validated connector config first, so the connector reports
   // "Connected" independently of whether an MCP bridge is present. Soft — never
   // affects the row-wiring status below.
-  await autoConnectPlaneConfig(ctx.log);
+  await autoConnectPlaneConfig(ctx.log, isOurPlaneAtDefaultAddress(ctx.helpers) ? DEV_LOGIN : undefined);
 
   // Facet 2: wire the external_mcp_servers row when a real Plane MCP bridge
   // answers `tools/list` at the declared URL (exposes Plane tools to agents).

@@ -1,0 +1,27 @@
+{
+  "project": {
+    "name": "Demo Delivery",
+    "identifier": "DEMO",
+    "description": "A generic demo project so your local Plane is never empty. Everything here is fictional and safe to edit or delete."
+  },
+  "workItems": [
+    {
+      "id": "plane-item-onboard",
+      "name": "Set up the demo workspace",
+      "description_html": "<p>A generic demo task seeded automatically into your local development Plane so the connector has real content to operate on. Ask the Cinatra assistant to summarise or re-prioritise it.</p>",
+      "priority": "high"
+    },
+    {
+      "id": "plane-item-content-review",
+      "name": "Review the Brightwater Logistics content plan",
+      "description_html": "<p>Brightwater Logistics (a fictional demo company) needs its Q3 content plan reviewed. This placeholder work item exists only in your local dev environment.</p>",
+      "priority": "medium"
+    },
+    {
+      "id": "plane-item-publish-followup",
+      "name": "Publish the product-update announcement",
+      "description_html": "<p>Follow-up task demonstrating the Plane content workflow. Fictional and safe to edit or delete.</p>",
+      "priority": "low"
+    }
+  ]
+}

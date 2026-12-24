@@ -9,7 +9,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 
 import { _resetPlaneDepsForTests, registerPlaneConnector } from "../deps";
 import { SUPPORTED_PLANE_VERSIONS } from "../plane-provision";
-import { autoConnectPlaneConfig, autoSetupLocalPlane, probePlaneMcpBridge, runDevSetup, LOCAL_PLANE, type PlaneDevSetupDeps } from "../dev-setup";
+import { autoConnectPlaneConfig, autoSetupLocalPlane, probePlaneMcpBridge, runDevSetup, DEV_LOGIN, LOCAL_PLANE, type PlaneDevSetupDeps } from "../dev-setup";
 
 function makeDeps(): { deps: PlaneDevSetupDeps; upsertServer: ReturnType<typeof vi.fn>; getServerById: ReturnType<typeof vi.fn>; log: ReturnType<typeof vi.fn> } {
   const upsertServer = vi.fn();
@@ -203,6 +203,96 @@ describe("autoConnectPlaneConfig (facet 1 — headless demo auto-connect, never-
   });
 });
 
+describe("runDevSetup (the connector's own development services)", () => {
+  const ANOTHER = { instanceId: "i", baseUrl: "https://plane.example", workspaceSlug: "w", projectId: "p" };
+
+  /** Plane at the fixed address with its two projects; records the sign-ins and the saved config. */
+  async function start(opts: { running?: boolean; domain?: { code: number; out: string }; overrides?: Record<string, string>; saved?: typeof ANOTHER }) {
+    const signIns: { url: string; email: string | null; password: string | null }[] = [];
+    const bridge = mockMcpBridge(["create_work_item"]);
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    global.fetch = vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      if (url === LOCAL_PLANE.mcpUrl) return bridge(url, init);
+      const route = new URL(url).pathname;
+      if (url.startsWith(ANOTHER.baseUrl)) return json({}, 401);
+      if (route === "/api/instances/") return json({ instance: { current_version: SUPPORTED_PLANE_VERSIONS[0] } });
+      if (route === "/auth/get-csrf-token/") return json({ csrf_token: "c" });
+      if (route === "/auth/sign-in/") {
+        const form = new URLSearchParams(String(init?.body));
+        signIns.push({ url, email: form.get("email"), password: form.get("password") });
+      }
+      if (route === "/api/workspaces/acme/projects/") {
+        return json([{ id: "of-plane", identifier: "PDP" }, { id: "demo", identifier: "DEMO" }]);
+      }
+      if (route === "/api/users/api-tokens/") return json({ token: "minted" }, 201);
+      return json({ results: [] });
+    }) as unknown as typeof fetch;
+    const save = vi.fn(async (_config: unknown) => {});
+    registerPlaneConnector({
+      secretsCodec: { encryptSecret: () => ({ ciphertext: "", iv: "" }), decryptSecret: () => "old" },
+      loadInstanceConfig: async () =>
+        opts.saved ? { ...opts.saved, encryptedPat: { ciphertext: "", iv: "" }, updatedAt: "" } : null,
+      saveInstanceConfig: save,
+      resolveEnvOverrides: () => opts.overrides ?? {},
+    });
+    const { deps, upsertServer } = makeDeps();
+    vi.mocked(deps.helpers.probeDockerContainer).mockReturnValue(opts.running ?? true);
+    // The host joins the two output streams with a line break.
+    vi.mocked(deps.helpers.dockerExecCapture).mockReturnValue(opts.domain ?? { code: 0, out: "localhost:3400\n\n" });
+    const result = await runDevSetup({
+      capabilities: {
+        resolveProviders: (id: string) =>
+          id === "@cinatra-ai/host:external-mcp-registry" ? [{ packageName: "host", impl: deps.registry }] : [],
+      },
+      helpers: deps.helpers,
+      log: deps.log,
+    } as unknown as Parameters<typeof runDevSetup>[0]);
+    return { result, signIns, save, upsertServer };
+  }
+
+  it("connects by itself: signs in with the fixed login, saves the demo project, wires the bridge", async () => {
+    const { result, signIns, save, upsertServer } = await start({});
+    expect(signIns).toEqual([
+      { url: `${LOCAL_PLANE.serverUrl}/auth/sign-in/`, email: DEV_LOGIN.adminEmail, password: DEV_LOGIN.adminPassword },
+    ]);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: LOCAL_PLANE.serverUrl, workspaceSlug: "acme", projectId: "demo" }),
+    );
+    expect(result.status).toBe("created");
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: LOCAL_PLANE.mcpUrl }));
+  });
+
+  it("keeps the fixed login to itself when the container does not run", async () => {
+    const { signIns, save } = await start({ running: false });
+    expect(signIns).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["is published on another port", { code: 0, out: "localhost:3999\n\n" }],
+    ["does not tell its port", { code: 1, out: "\n" }],
+  ])("sends nothing to the Plane at the default address when our container %s", async (_name, domain) => {
+    const { signIns, save } = await start({ domain });
+    expect(signIns).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+    const asked = vi.mocked(global.fetch).mock.calls.map(([url]) => String(url));
+    expect(asked.filter((url) => url.startsWith(LOCAL_PLANE.serverUrl))).toEqual([]);
+  });
+
+  it("never sends the fixed login to an address from an override", async () => {
+    const { signIns, save } = await start({ overrides: { baseUrl: "http://plane.override.test" } });
+    expect(signIns).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("does not replace a saved connection to another Plane, also when its token is refused", async () => {
+    const { signIns, save } = await start({ saved: ANOTHER });
+    expect(signIns).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+  });
+});
+
 describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
   it("wires the row at the URL the host resolves and ignores the old process variable", async () => {
     process.env.PLANE_MCP_URL = "http://plane.process.test/mcp";
@@ -257,7 +347,7 @@ describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
 });
 
 describe("autoSetupLocalPlane", () => {
-  it("container down → skipped with the compose profile hint", async () => {
+  it("container down → skipped with a hint at the connector's own compose file", async () => {
     const { deps } = makeDeps();
     (deps.helpers.probeDockerContainer as ReturnType<typeof vi.fn>).mockReturnValueOnce(false);
 
@@ -265,17 +355,22 @@ describe("autoSetupLocalPlane", () => {
 
     expect(r.status).toBe("skipped");
     if (r.status !== "skipped") throw new Error("expected skipped");
-    expect(r.reason).toMatch(/--profile plane/);
+    expect(r.reason).toContain("cinatra/dev/services/compose.yml in the plane-connector folder");
+    expect(r.reason).not.toContain("--profile");
   });
 
-  it("no MCP bridge URL configured → skipped, no row written, one-time hint logged", async () => {
+  it("no bridge at the default address → skipped, no row written, one-time hint logged", async () => {
+    global.fetch = vi.fn(async () => new Response("", { status: 500 })) as unknown as typeof fetch;
     const { deps, upsertServer, log } = makeDeps();
 
     const r = await autoSetupLocalPlane(deps);
 
     expect(r.status).toBe("skipped");
     expect(upsertServer).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledWith(expect.stringContaining(`No ${LOCAL_PLANE.mcpUrlEnvVar} set`));
+    expect(global.fetch).toHaveBeenCalledWith(LOCAL_PLANE.mcpUrl, expect.anything());
+    const hint = log.mock.calls.flat().join("\n");
+    expect(hint).toContain("plane-mcp of cinatra/dev/services/compose.yml in the plane-connector folder");
+    expect(hint).not.toContain("--profile");
   });
 
   it.each([
