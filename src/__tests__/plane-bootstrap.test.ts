@@ -22,7 +22,9 @@ type Project = { id: string; identifier: string };
 function fakePlane() {
   const plane = {
     admin: undefined as string | undefined,
+    workspace: false,
     tokens: [] as string[],
+    minted: 0,
     projects: [] as Project[],
     items: [] as { id: string; project: string }[],
     failItem: undefined as string | undefined,
@@ -36,7 +38,10 @@ function fakePlane() {
     const cookie = headers.get("cookie") ?? "";
     if (route === "/auth/get-csrf-token/") return json({ csrf_token: "form" }, 200, { "set-cookie": "csrftoken=c; Path=/" });
     if (route.startsWith("/api/v1/")) {
-      if (!plane.tokens.includes(headers.get("x-api-key") ?? "")) return json({}, 401);
+      // Plane answers 403 both for a token it does not know and for a workspace that is gone.
+      if (!plane.tokens.includes(headers.get("x-api-key") ?? "")) return json({}, 403);
+      if (route === "/api/v1/users/me/") return json({ id: "user" });
+      if (!plane.workspace) return json({}, 403);
       const body = init.body ? JSON.parse(String(init.body)) : undefined;
       const inProject = /projects\/([^/]+)\/work-items\/$/.exec(route)?.[1];
       if (inProject) {
@@ -63,13 +68,15 @@ function fakePlane() {
     }
     if (!cookie.includes("session-id=s")) return json({}, 401);
     if (route === "/api/workspaces/") {
-      if (plane.projects.length > 0) return json({}, 409);
+      if (plane.workspace) return json({}, 409);
+      plane.workspace = true;
       plane.projects.push({ id: "project-of-plane", identifier: "PDP" });
       return json({}, 201);
     }
     if (route === "/api/users/api-tokens/") {
-      plane.tokens.push(`token-${plane.tokens.length}`);
-      return json({ token: plane.tokens.at(-1) }, 201);
+      const token = `token-${plane.minted++}`;
+      plane.tokens.push(token);
+      return json({ token }, 201);
     }
     throw new Error(`unexpected request: ${route}`);
   }) as typeof fetch;
@@ -127,18 +134,64 @@ describe("plane-bootstrap", () => {
     plane.failItem = ids[1];
     await expect(start(plane)).rejects.toThrow(ids[1]);
     plane.failItem = undefined;
-    rmSync(join(stateDir, "created.json"));
     await start(plane);
     expect(demoItems(plane)).toEqual(ids);
   });
 
-  it("replaces a refused token, and fills a new Plane behind an old record", async () => {
-    await start(fakePlane());
+  it("replaces a refused token and creates nothing else again", async () => {
     const plane = fakePlane();
-    plane.tokens.push("of-somebody-else");
+    await start(plane);
+    plane.tokens = [];
+    plane.items.splice(0, 1);
     await start(plane);
     expect(savedToken()).toBe("token-1");
-    expect(demoItems(plane)).toEqual(ids);
+    expect(demoItems(plane)).toEqual(ids.slice(1));
+  });
+
+  it("does not bring a deleted project back when the token was revoked too", async () => {
+    const plane = fakePlane();
+    await start(plane);
+    plane.projects.pop();
+    plane.items = [];
+    plane.tokens = [];
+    await start(plane);
+    expect(savedToken()).toBe("token-1");
+    expect(plane.projects.map((p) => p.identifier)).toEqual(["PDP"]);
+    expect(plane.items).toEqual([]);
+  });
+
+  it("does not bring a deleted workspace back, and mints no token for it", async () => {
+    const plane = fakePlane();
+    await start(plane);
+    plane.workspace = false;
+    plane.projects = [];
+    plane.items = [];
+    await start(plane);
+    expect(plane.minted).toBe(1);
+    plane.tokens = [];
+    await start(plane);
+    await start(plane);
+    expect(plane.minted).toBe(2);
+    expect(plane.workspace).toBe(false);
+  });
+
+  it.each([
+    ["after the demo project was deleted", true],
+    ["that was there before", false],
+  ])("leaves alone and names a project with the same identifier %s", async (_name, deletedFirst) => {
+    const plane = fakePlane();
+    if (deletedFirst) {
+      await start(plane);
+      plane.projects.pop();
+      plane.items = [];
+    }
+    plane.projects.push({ id: "of-a-person", identifier: content.project.identifier });
+    logged.length = 0;
+    await start(plane);
+    await start(plane);
+    expect(plane.items).toEqual([]);
+    expect(plane.projects.filter((p) => p.identifier === content.project.identifier)).toHaveLength(1);
+    expect(logged.join("\n")).toContain(`"${content.project.identifier}" is not ours`);
   });
 
   it("fails and saves no token when the administrator is another one", async () => {

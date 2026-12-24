@@ -207,7 +207,7 @@ describe("runDevSetup (the connector's own development services)", () => {
   const ANOTHER = { instanceId: "i", baseUrl: "https://plane.example", workspaceSlug: "w", projectId: "p" };
 
   /** Plane at the fixed address with its two projects; records the sign-ins and the saved config. */
-  async function start(opts: { running?: boolean; overrides?: Record<string, string>; saved?: typeof ANOTHER }) {
+  async function start(opts: { running?: boolean; domain?: { code: number; out: string }; overrides?: Record<string, string>; saved?: typeof ANOTHER }) {
     const signIns: { url: string; email: string | null; password: string | null }[] = [];
     const bridge = mockMcpBridge(["create_work_item"]);
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -238,6 +238,8 @@ describe("runDevSetup (the connector's own development services)", () => {
     });
     const { deps, upsertServer } = makeDeps();
     vi.mocked(deps.helpers.probeDockerContainer).mockReturnValue(opts.running ?? true);
+    // The host joins the two output streams with a line break.
+    vi.mocked(deps.helpers.dockerExecCapture).mockReturnValue(opts.domain ?? { code: 0, out: "localhost:3400\n\n" });
     const result = await runDevSetup({
       capabilities: {
         resolveProviders: (id: string) =>
@@ -265,6 +267,17 @@ describe("runDevSetup (the connector's own development services)", () => {
     const { signIns, save } = await start({ running: false });
     expect(signIns).toEqual([]);
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["is published on another port", { code: 0, out: "localhost:3999\n\n" }],
+    ["does not tell its port", { code: 1, out: "\n" }],
+  ])("sends nothing to the Plane at the default address when our container %s", async (_name, domain) => {
+    const { signIns, save } = await start({ domain });
+    expect(signIns).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+    const asked = vi.mocked(global.fetch).mock.calls.map(([url]) => String(url));
+    expect(asked.filter((url) => url.startsWith(LOCAL_PLANE.serverUrl))).toEqual([]);
   });
 
   it("never sends the fixed login to an address from an override", async () => {

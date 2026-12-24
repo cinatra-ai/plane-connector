@@ -4,8 +4,9 @@
 //
 // Every start of the services runs it again, so each step takes what exists:
 //   - a token that still works stays; only a refused one (401, 403) is replaced;
-//   - the project and each item are created once. What somebody edited or deleted
-//     is left alone, because its id stays in the record.
+//   - the workspace, the project and each item are created once. The record alone
+//     says what is ours: what it names and Plane no longer has was deleted and
+//     stays so, and a project it does not name belongs to somebody else.
 //
 // The login is a fixed development value (see ../compose.yml). The token is a
 // real one: it goes to the volume the bridge reads and into no message.
@@ -65,8 +66,8 @@ function sessionPost(baseUrl, fetchImpl) {
   };
 }
 
-/** Sign in, creating the administrator and the workspace where they are missing, and mint a token. */
-async function mintToken({ baseUrl, login, fetchImpl }) {
+/** Sign in, creating the administrator where it is missing, and mint a token. `isNew`: create the workspace too. */
+async function mintToken({ baseUrl, login, isNew, fetchImpl }) {
   const post = sessionPost(baseUrl, fetchImpl);
   // On a Plane that has an administrator this changes nothing; the sign-in decides.
   await post(
@@ -88,14 +89,16 @@ async function mintToken({ baseUrl, login, fetchImpl }) {
         "delete its data (README.md, Development services) or connect it on the setup page",
     );
   }
-  const workspace = await post("/api/workspaces/", {
-    name: login.workspaceName,
-    slug: login.workspaceSlug,
-    organization_size: "1-10",
-  });
-  // 400 and 409: the workspace exists.
-  if (!workspace.ok && ![400, 409].includes(workspace.status)) {
-    throw new Error(`the workspace was not created (HTTP ${workspace.status})`);
+  if (isNew) {
+    const workspace = await post("/api/workspaces/", {
+      name: login.workspaceName,
+      slug: login.workspaceSlug,
+      organization_size: "1-10",
+    });
+    // 400 and 409: the workspace exists.
+    if (!workspace.ok && ![400, 409].includes(workspace.status)) {
+      throw new Error(`the workspace was not created (HTTP ${workspace.status})`);
+    }
   }
   const minted = await post("/api/users/api-tokens/", { label: "cinatra-plane-mcp-demo" });
   const token = minted.ok ? (await minted.json()).token : undefined;
@@ -120,39 +123,41 @@ export async function bootstrap({ baseUrl, login, content, stateDir, fetchImpl =
     });
 
   mkdirSync(stateDir, { recursive: true });
-  let record = JSON.parse(readOr(recordFile, "{}"));
+  let record = JSON.parse(readOr(recordFile, "null"));
   let token = readOr(tokenFile, "");
-  let listed = token ? await api(token, projectsRoute) : undefined;
-  // A refused token can also mean a new Plane behind an old record.
-  const minted = !listed || [401, 403].includes(listed.status);
-  if (minted) {
-    token = await mintToken({ baseUrl, login, fetchImpl });
-    listed = await api(token, projectsRoute);
-    if (listed.ok) {
-      save(tokenFile, token);
-      log("minted an access token for the MCP bridge");
-    }
+  // Asked of the user, not of the workspace: Plane answers 403 for a deleted workspace too.
+  const known = token ? await api(token, "/api/v1/users/me/") : undefined;
+  if (!known || [401, 403].includes(known.status)) {
+    token = await mintToken({ baseUrl, login, isNew: record === null, fetchImpl });
+    save(tokenFile, token);
+    log("minted an access token for the MCP bridge");
+  } else if (!known.ok) {
+    throw new Error(`the access token could not be checked (HTTP ${known.status})`);
   }
-  if (!listed.ok) throw new Error(`the projects could not be read (HTTP ${listed.status})`);
 
-  let project = (await listed.json()).results.find((p) => p.identifier === content.project.identifier);
-  if (!project && record.projectId && !minted) {
-    log("the demo project was deleted; it stays so");
+  const listed = await api(token, projectsRoute);
+  if (record && [403, 404].includes(listed.status)) {
+    log("the demo workspace was deleted; it stays so");
     return;
   }
-  if (!project) {
+  if (!listed.ok) throw new Error(`the projects could not be read (HTTP ${listed.status})`);
+  const projects = (await listed.json()).results;
+
+  if (!projects.some((p) => p.id === record?.projectId)) {
+    const { identifier, name } = content.project;
+    const isTaken = projects.some((p) => p.identifier === identifier);
+    if (isTaken) log(`the project with the identifier "${identifier}" is not ours; it is left alone`);
+    else if (record) log("the demo project was deleted; it stays so");
+    if (isTaken || record) return;
     const created = await api(token, projectsRoute, content.project);
     if (!created.ok) throw new Error(`the project was not created (HTTP ${created.status})`);
-    project = await created.json();
-    log(`created the project "${content.project.name}"`);
-  }
-  if (record.projectId !== project.id) {
-    record = { projectId: project.id, items: [] };
+    record = { projectId: (await created.json()).id, items: [] };
     save(recordFile, JSON.stringify(record));
+    log(`created the project "${name}"`);
   }
   for (const { id, ...item } of content.workItems) {
     if (record.items.includes(id)) continue;
-    const created = await api(token, `${projectsRoute}${project.id}/work-items/`, {
+    const created = await api(token, `${projectsRoute}${record.projectId}/work-items/`, {
       ...item,
       external_source: CONTENT_SOURCE,
       external_id: id,

@@ -64,6 +64,13 @@ describe("cinatra/dev/services/compose.yml", () => {
     expect(proxy.ports?.map(address)).toEqual([`127.0.0.1:${new URL(LOCAL_PLANE.serverUrl).port}:80`]);
   });
 
+  it("tells the proxy the port it is published on: the development hook reads it there", () => {
+    const proxy = services["plane-proxy"];
+    const port = /^127\.0\.0\.1:(.+):80$/.exec(String(proxy.ports?.[0]))?.[1];
+    expect(port).toContain("PLANE_DEV_HTTP_PORT");
+    expect(proxy.environment?.APP_DOMAIN).toBe(`localhost:${port}`);
+  });
+
   it("starts the pinned images of a Plane release the connector can sign in to", () => {
     const images = Object.values(services).map((s) => byDefault(s.image)).filter((i) => i.startsWith("makeplane/"));
     expect(images).toHaveLength(10);

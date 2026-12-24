@@ -424,17 +424,23 @@ function resolveMcpUrl(ctx: ExtensionDevSetupContext): string | undefined {
   }
 }
 
+/** Whether the container of our compose file runs and is the one behind
+ *  `LOCAL_PLANE.serverUrl`. The fixed login goes nowhere else: with another
+ *  published port, a different Plane may answer at that address. The compose file
+ *  hands the published port to the proxy as APP_DOMAIN. */
+function isOurPlaneAtDefaultAddress(helpers: ExtensionDevSetupContext["helpers"]): boolean {
+  if (!helpers.probeDockerContainer(LOCAL_PLANE.containerName)) return false;
+  const domain = helpers.dockerExecCapture(LOCAL_PLANE.containerName, ["printenv", "APP_DOMAIN"]);
+  return domain.code === 0 && domain.out.trim() === new URL(LOCAL_PLANE.serverUrl).host;
+}
+
 /** The `cinatra.devSetup` entry point the host's dev-only shell invokes. */
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
   // Facet 1 (owner ruling — AUTOMATIC connection): headlessly ensure a
   // persisted, validated connector config first, so the connector reports
   // "Connected" independently of whether an MCP bridge is present. Soft — never
   // affects the row-wiring status below.
-  // The fixed login goes only to the container of our own compose file.
-  await autoConnectPlaneConfig(
-    ctx.log,
-    ctx.helpers.probeDockerContainer(LOCAL_PLANE.containerName) ? DEV_LOGIN : undefined,
-  );
+  await autoConnectPlaneConfig(ctx.log, isOurPlaneAtDefaultAddress(ctx.helpers) ? DEV_LOGIN : undefined);
 
   // Facet 2: wire the external_mcp_servers row when a real Plane MCP bridge
   // answers `tools/list` at the declared URL (exposes Plane tools to agents).
