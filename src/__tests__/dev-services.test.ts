@@ -1,5 +1,5 @@
 // The development hook finds Plane by a fixed container name and port. The
-// compose file in dev-services/ must bring up exactly those by default, on the
+// compose file in cinatra/dev/services/ must bring up exactly those by default, on the
 // proxy, and must publish nothing beyond the loopback interface.
 
 import { readFileSync } from "node:fs";
@@ -21,7 +21,7 @@ type Service = {
   env_file?: unknown;
 };
 
-const text = readFileSync(join(__dirname, "../../dev-services/compose.yml"), "utf8");
+const text = readFileSync(join(__dirname, "../../cinatra/dev/services/compose.yml"), "utf8");
 const { services } = parse(text) as { services: Record<string, Service> };
 
 /** A value with every `${NAME:-default}` replaced by its default. */
@@ -41,7 +41,7 @@ const PLANE_IMAGES: Record<string, string> = {
   "plane-proxy": "sha256:b4f8bb6998052dcd1488171a90d473674cefbc6ec77114d5095b48c805f4ad27",
 };
 
-describe("dev-services/compose.yml", () => {
+describe("cinatra/dev/services/compose.yml", () => {
   it("gives the proxy the container name and the port the development hook looks for", () => {
     const proxy = services["plane-proxy"];
     expect(byDefault(proxy.image)).toMatch(/^makeplane\/plane-proxy:/);

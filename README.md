@@ -14,12 +14,12 @@ Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (pr
 
 ## Development services
 
-`dev-services/compose.yml` starts Plane CE v1.3.1 for local work on this connector. It needs Docker, about 2 GB of free memory and a multi-GB image download on the first start. Every login in the file is a fixed development value, so never use it for production.
+`cinatra/dev/services/compose.yml` starts Plane CE v1.3.1 for local work on this connector. It needs Docker, about 2 GB of free memory and a multi-GB image download on the first start. Every login in the file is a fixed development value, so never use it for production.
 
-1. Start Plane and wait until it is ready: `docker compose -f dev-services/compose.yml up -d --wait`. Plane answers on `http://localhost:3400`.
-2. To offer Plane's own MCP tools too, open `http://localhost:3400/god-mode/`, create the administrator, then create a workspace in Plane and mint a token under **Profile → API Tokens**. Write three lines to `dev-services/.env.bridge` (git ignores the file): `PLANE_API_KEY=<the token>`, `PLANE_WORKSPACE_SLUG=<the slug>` and `PLANE_BASE_URL=http://api:8000`.
-3. Start the bridge: `docker compose -f dev-services/compose.yml --profile mcp up -d --build --wait`. It serves MCP on `http://localhost:3450/mcp`. The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
-4. Stop: `docker compose -f dev-services/compose.yml --profile mcp down`. Add `-v` to delete the data too.
+1. Start Plane and wait until it is ready: `docker compose -f cinatra/dev/services/compose.yml up -d --wait`. Plane answers on `http://localhost:3400`.
+2. To offer Plane's own MCP tools too, open `http://localhost:3400/god-mode/`, create the administrator, then create a workspace in Plane and mint a token under **Profile → API Tokens**. Write three lines to `cinatra/dev/services/.env.bridge` (git ignores the file): `PLANE_API_KEY=<the token>`, `PLANE_WORKSPACE_SLUG=<the slug>` and `PLANE_BASE_URL=http://api:8000`.
+3. Start the bridge: `docker compose -f cinatra/dev/services/compose.yml --profile mcp up -d --build --wait`. It serves MCP on `http://localhost:3450/mcp`. The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
+4. Stop: `docker compose -f cinatra/dev/services/compose.yml --profile mcp down`. Add `-v` to delete the data too.
 
 | Variable | Default | Meaning |
 |---|---|---|
