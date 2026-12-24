@@ -19,9 +19,4 @@ RUN uv pip install --system --no-cache "mcp-proxy==0.12.0"
 
 EXPOSE 8211
 
-# `--pass-environment` hands PLANE_API_KEY, PLANE_WORKSPACE_SLUG and
-# PLANE_BASE_URL from the container to the stdio server. The proxy runs in its
-# default mode with sessions (initialize, Mcp-Session-Id, tools/list), which is
-# what the connector's development hook speaks.
-ENTRYPOINT ["mcp-proxy"]
-CMD ["--pass-environment", "--host=0.0.0.0", "--port=8211", "--", "python", "-m", "plane_mcp", "stdio"]
+# ../compose.yml holds the start command, because the token comes from its volume.

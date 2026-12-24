@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-import { LOCAL_PLANE } from "../dev-setup";
+import { DEV_LOGIN, LOCAL_PLANE } from "../dev-setup";
 import { SUPPORTED_PLANE_VERSIONS } from "../plane-provision";
 
 type Port = string | number | { host_ip?: string; published?: string | number; target?: number };
@@ -18,11 +18,18 @@ type Service = {
   ports?: Port[];
   extra_hosts?: string[];
   environment?: Record<string, string>;
-  env_file?: unknown;
+  extends?: unknown;
+  volumes?: string[];
+  depends_on?: Record<string, { condition: string }>;
 };
 
-const text = readFileSync(join(__dirname, "../../cinatra/dev/services/compose.yml"), "utf8");
-const { services } = parse(text) as { services: Record<string, Service> };
+const root = join(__dirname, "../..");
+const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { cinatra: { devServices?: string } };
+
+/** With merge keys (`<<`) resolved, as Compose reads the file. */
+const readCompose = (text: string) => parse(text, { merge: true }) as { include?: unknown; services: Record<string, Service> };
+const compose = readCompose(readFileSync(join(root, "cinatra/dev/services/compose.yml"), "utf8"));
+const { services } = compose;
 
 /** A value with every `${NAME:-default}` replaced by its default. */
 const byDefault = (value: unknown): string => String(value).replace(/\$\{[A-Z_]+:-([^}]*)\}/g, "$1");
@@ -41,7 +48,15 @@ const PLANE_IMAGES: Record<string, string> = {
   "plane-proxy": "sha256:b4f8bb6998052dcd1488171a90d473674cefbc6ec77114d5095b48c805f4ad27",
 };
 
+/** Every published port of a file, as `[service, address]`. */
+const published = (file: { services: Record<string, Service> }) =>
+  Object.entries(file.services).flatMap(([name, s]) => (s.ports ?? []).map((p) => [name, address(p)]));
+
 describe("cinatra/dev/services/compose.yml", () => {
+  it("is the file the manifest declares, so Cinatra's demo setup starts it", () => {
+    expect(manifest.cinatra.devServices).toBe("./cinatra/dev/services/compose.yml");
+  });
+
   it("gives the proxy the container name and the port the development hook looks for", () => {
     const proxy = services["plane-proxy"];
     expect(byDefault(proxy.image)).toMatch(/^makeplane\/plane-proxy:/);
@@ -51,7 +66,7 @@ describe("cinatra/dev/services/compose.yml", () => {
 
   it("starts the pinned images of a Plane release the connector can sign in to", () => {
     const images = Object.values(services).map((s) => byDefault(s.image)).filter((i) => i.startsWith("makeplane/"));
-    expect(images).toHaveLength(9);
+    expect(images).toHaveLength(10);
     for (const image of images) {
       const [, name, release, digest] = /^makeplane\/([a-z-]+):v([0-9.]+)@(sha256:[0-9a-f]{64})$/.exec(image) ?? [];
       expect(SUPPORTED_PLANE_VERSIONS, image).toContain(release);
@@ -60,16 +75,38 @@ describe("cinatra/dev/services/compose.yml", () => {
   });
 
   it("publishes only the ports of the proxy and the bridge, on the loopback interface", () => {
-    const published = Object.entries(services).flatMap(([name, s]) => (s.ports ?? []).map((p) => [name, address(p)]));
-    expect(published).toEqual([
+    expect(published(compose)).toEqual([
       ["plane-proxy", "127.0.0.1:3400:80"],
-      ["plane-mcp", "127.0.0.1:3450:8211"],
+      ["plane-mcp", `127.0.0.1:${new URL(LOCAL_PLANE.mcpUrl).port}:8211`],
     ]);
     for (const [name, s] of Object.entries(services)) expect(s.network_mode, name).toBeUndefined();
   });
 
-  it("writes out the path of the bridge's env file: Cinatra's demo setup refuses a variable there", () => {
-    expect(services["plane-mcp"].env_file).toEqual([{ path: "./.env.bridge", required: false }]);
+  it("sees a port that comes in through a merge key, and takes nothing from another file", () => {
+    const merged = readCompose("x-open: &open\n  ports: ['8000:8000']\nservices:\n  api:\n    <<: *open\n");
+    expect(published(merged)).toEqual([["api", "8000:8000"]]);
+    expect(compose).not.toHaveProperty("include");
+    for (const [name, s] of Object.entries(services)) expect(s, name).not.toHaveProperty("extends");
+  });
+
+  it("creates the login the development hook signs in with", () => {
+    expect(services["plane-bootstrap"].environment).toMatchObject({
+      PLANE_ADMIN_EMAIL: DEV_LOGIN.adminEmail,
+      PLANE_ADMIN_PASSWORD: DEV_LOGIN.adminPassword,
+      PLANE_WORKSPACE_NAME: DEV_LOGIN.workspaceName,
+      PLANE_WORKSPACE_SLUG: DEV_LOGIN.workspaceSlug,
+    });
+    const content = JSON.parse(readFileSync(join(root, "cinatra/dev/services/plane-bootstrap/content.json"), "utf8"));
+    expect(content.project.identifier).toBe(DEV_LOGIN.projectIdentifier);
+  });
+
+  it("starts the bridge without a profile, after the one-shot service left the token", () => {
+    const bridge = services["plane-mcp"];
+    expect(bridge).not.toHaveProperty("profiles");
+    expect(bridge.depends_on).toEqual({ "plane-bootstrap": { condition: "service_completed_successfully" } });
+    expect(bridge.environment?.PLANE_WORKSPACE_SLUG).toBe(DEV_LOGIN.workspaceSlug);
+    expect(bridge.volumes).toEqual(["plane-bridge:/run/plane-bridge:ro"]);
+    expect(services["plane-bootstrap"].volumes).toContain("plane-bridge:/run/plane-bridge");
   });
 
   it("lets the services that check and send webhooks reach the host", () => {

@@ -82,12 +82,19 @@ export type PlaneAutoConnectOptions = {
   /** Pin a specific project id; else the first project in the workspace (a
    *  project is created if none exist). */
   projectId?: string;
+  /** Without a pinned id: take the project with this identifier when there is one. */
+  projectIdentifier?: string;
   /** Connector-config instance id (default plane-default; a reused config keeps
    *  its own). */
   instanceId?: string;
   /** PAT label (default cinatra-connector). */
   tokenLabel?: string;
 };
+
+/** The fixed login of the connector's own development services (src/dev-setup.ts). */
+export type PlaneDevLogin = Required<
+  Pick<PlaneAutoConnectOptions, "baseUrl" | "adminEmail" | "adminPassword" | "workspaceName" | "workspaceSlug" | "projectIdentifier">
+>;
 
 export type PlaneAutoConnectStatus =
   | "reused" // an existing persisted token still authenticates — no-op.
@@ -331,7 +338,7 @@ async function getCsrf(fetchImpl: typeof fetch, jar: CookieJar, root: string): P
 export async function mintPlaneToken(
   fetchImpl: typeof fetch,
   opts: Required<Pick<PlaneAutoConnectOptions, "baseUrl" | "adminEmail" | "adminPassword">> &
-    Pick<PlaneAutoConnectOptions, "workspaceName" | "workspaceSlug" | "projectId" | "tokenLabel">,
+    Pick<PlaneAutoConnectOptions, "workspaceName" | "workspaceSlug" | "projectId" | "projectIdentifier" | "tokenLabel">,
 ): Promise<MintResult> {
   const root = trimTrailingSlashes(opts.baseUrl);
   const slug = (opts.workspaceSlug || opts.adminEmail.split("@")[0] || "workspace")
@@ -399,7 +406,7 @@ export async function mintPlaneToken(
 
   // 4. Resolve the project: honor a pinned projectId when present in the list,
   //    else take the first; create one if the workspace has none.
-  let projectId = await resolveProject(fetchImpl, jar, root, slug, opts.projectId, wsName);
+  let projectId = await resolveProject(fetchImpl, jar, root, slug, opts.projectId, wsName, opts.projectIdentifier);
 
   // 5. Mint the user PAT (session-authenticated).
   csrf = await getCsrf(fetchImpl, jar, root);
@@ -426,6 +433,7 @@ async function resolveProject(
   slug: string,
   pinned: string | undefined,
   wsName: string,
+  preferred?: string,
 ): Promise<string> {
   // Session-authenticated APP API (NOT the `/api/v1/` REST surface, which needs
   // X-API-Key and 401s under a session cookie). Both list + create go through the
@@ -440,10 +448,10 @@ async function resolveProject(
   // genuinely empty, valid list may fall through to project creation below.
   if (listRes.status !== 200) throwHttp("list projects", listRes.status);
   const body = (await listRes.json().catch(() => null)) as unknown;
-  const rows: Array<{ id?: unknown }> | null = Array.isArray(body)
-    ? (body as Array<{ id?: unknown }>)
+  const rows: Array<{ id?: unknown; identifier?: unknown }> | null = Array.isArray(body)
+    ? (body as Array<{ id?: unknown; identifier?: unknown }>)
     : Array.isArray((body as { results?: unknown })?.results)
-      ? ((body as { results: Array<{ id?: unknown }> }).results)
+      ? ((body as { results: Array<{ id?: unknown; identifier?: unknown }> }).results)
       : null;
   if (rows === null) throw new PlaneMintError("list projects -> unexpected response shape", false);
   const ids = rows.map((r) => (typeof r.id === "string" ? r.id : "")).filter(Boolean);
@@ -453,6 +461,8 @@ async function resolveProject(
     if (ids.includes(pinned)) return pinned;
     throw new PlaneMintError(`pinned projectId not found in workspace ${slug}`, false);
   }
+  const match = preferred && rows.find((r) => r.identifier === preferred)?.id;
+  if (typeof match === "string" && match) return match;
   if (ids.length > 0) return ids[0];
   // A NON-EMPTY list that yielded no valid string id is a malformed response —
   // do NOT create (that would mint against a project that may already exist);
@@ -584,6 +594,7 @@ export async function ensurePlaneTokenAttached(
       workspaceName: opts.workspaceName,
       workspaceSlug: opts.workspaceSlug,
       projectId: opts.projectId,
+      projectIdentifier: opts.projectIdentifier,
       tokenLabel: opts.tokenLabel,
     });
   } catch (err) {
@@ -674,13 +685,21 @@ function readAutoConnectOverrides(): Record<string, string> {
   }
 }
 
+/**
+ * `devLogin` is used only when no override names an address or an administrator,
+ * and never replaces a saved connection to another Plane. Only the development
+ * hook passes it.
+ */
 export async function runPlaneAutoConnect(
   overrides?: Partial<PlaneProvisionDeps>,
+  devLogin?: PlaneDevLogin,
 ): Promise<PlaneAutoConnectResult> {
   const values: Record<string, string | undefined> = readAutoConnectOverrides();
-  const baseUrl = (values.baseUrl ?? "").trim();
-  const adminEmail = (values.adminEmail ?? "").trim();
-  const adminPassword = values.adminPassword ?? "";
+  let baseUrl = (values.baseUrl ?? "").trim();
+  let adminEmail = (values.adminEmail ?? "").trim();
+  let adminPassword = values.adminPassword ?? "";
+  const login = baseUrl || adminEmail || adminPassword ? undefined : devLogin;
+  if (login) ({ baseUrl, adminEmail, adminPassword } = login);
   if (!baseUrl || !adminEmail || !adminPassword) {
     return {
       status: "skipped",
@@ -701,12 +720,19 @@ export async function runPlaneAutoConnect(
     httpFetch: overrides?.httpFetch,
     log: overrides?.log,
   };
+  if (login) {
+    const saved = await deps.loadInstanceConfig();
+    if (saved && trimTrailingSlashes(saved.baseUrl) !== login.baseUrl) {
+      return { status: "skipped", connected: false, minted: false, note: "another Plane is connected; left as it is" };
+    }
+  }
   return ensurePlaneTokenAttached(deps, {
     baseUrl,
     adminEmail,
     adminPassword,
-    workspaceName: values.workspaceName?.trim() || undefined,
-    workspaceSlug: values.workspaceSlug?.trim() || undefined,
+    workspaceName: values.workspaceName?.trim() || login?.workspaceName,
+    workspaceSlug: values.workspaceSlug?.trim() || login?.workspaceSlug,
     projectId: values.projectId?.trim() || undefined,
+    projectIdentifier: login?.projectIdentifier,
   });
 }

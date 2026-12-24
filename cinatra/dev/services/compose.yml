@@ -3,8 +3,11 @@
 #
 #   docker compose -f cinatra/dev/services/compose.yml up -d --wait
 #
-# Plane then answers on http://localhost:3400. How to start the bridge, change
-# the ports and remove everything: README.md, "Development services".
+# Plane then answers on http://localhost:3400 and its MCP bridge on
+# http://localhost:3450/mcp. How to sign in, change the ports and remove
+# everything: README.md, "Development services". Cinatra's demo setup starts this
+# file too (`cinatra.devServices` in package.json) and permits only the keys that
+# its scripts/dev-services.mjs lists.
 #
 # The services follow Plane's own Community Edition compose
 # (github.com/makeplane/plane, deployments/cli/community); Plane is v1.3.1.
@@ -15,8 +18,9 @@
 # replaces the whole `tag@digest`.
 #
 # The connector's development hook (src/dev-setup.ts) looks for the container
-# `cinatra-plane-proxy-1` and for port 3400. With another container prefix or
-# port the services run, and you enter the connection on the setup page.
+# `cinatra-plane-proxy-1` and for the ports 3400 and 3450, and signs in with the
+# login of `plane-bootstrap`. With another container prefix or port the services
+# run, and you enter the connection on the setup page.
 name: cinatra-plane-dev
 
 services:
@@ -270,35 +274,72 @@ services:
       plane-live:
         condition: service_started
 
-  # The MCP bridge: Plane's own MCP server behind mcp-proxy (see plane-mcp/).
-  # It needs a Plane access token, which exists only after Plane runs, so it has
-  # a profile of its own and starts in a second step. The token stays in the env
-  # file. The file is optional so that `docker compose config` works before it
-  # exists. Its path is written out: Cinatra's demo setup refuses a variable there.
+  # One shot at every start: creates the administrator, a workspace, a project and
+  # the demo content where they are missing, and mints the access token of the
+  # bridge into a volume (see plane-bootstrap/). The image is Plane's own that has
+  # Node. The login is a fixed development value; src/dev-setup.ts uses the same.
+  plane-bootstrap:
+    image: makeplane/plane-live:${PLANE_TAG:-v1.3.1@sha256:2073b6950a394545ea1db6ed4157e951ad5a6e1881e74f4f9238ace6c35bbf3d} # immutable release tag, digest-bound
+    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-bootstrap-1
+    restart: "no"
+    entrypoint: ["node", "/bootstrap/bootstrap.mjs"]
+    environment:
+      PLANE_BASE_URL: http://api:8000
+      PLANE_ADMIN_EMAIL: demo-admin@plane.localhost
+      PLANE_ADMIN_PASSWORD: Cinatra-demo-plane-0
+      PLANE_WORKSPACE_NAME: ACME Group
+      PLANE_WORKSPACE_SLUG: acme
+      STATE_DIR: /run/plane-bridge
+    volumes:
+      - ./plane-bootstrap:/bootstrap:ro
+      - plane-bridge:/run/plane-bridge
+    networks: ["plane"]
+    depends_on:
+      plane-api:
+        condition: service_healthy
+
+  # The MCP bridge: Plane's own MCP server behind mcp-proxy (see plane-mcp/). It
+  # reads the token that `plane-bootstrap` left in the volume.
   plane-mcp:
     build:
       context: ./plane-mcp
     image: cinatra/plane-mcp-bridge:dev
     container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-mcp-1
-    profiles: ["mcp"]
+    # `--pass-environment` hands the three PLANE_ values to the stdio server. The
+    # proxy runs in its default mode with sessions (initialize, Mcp-Session-Id,
+    # tools/list), which is what the connector's development hook speaks.
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        PLANE_API_KEY="$$(cat /run/plane-bridge/token)" && export PLANE_API_KEY &&
+        exec mcp-proxy --pass-environment --host=0.0.0.0 --port=8211 -- python -m plane_mcp stdio
+    environment:
+      PLANE_BASE_URL: http://api:8000
+      PLANE_WORKSPACE_SLUG: acme
+    volumes:
+      - plane-bridge:/run/plane-bridge:ro
     # On the `plane` network, so it reaches the Plane API as http://api:8000.
     networks: ["plane"]
     # LOOPBACK ONLY: the bridge answers without a login.
     ports:
       - "127.0.0.1:${PLANE_DEV_MCP_PORT:-3450}:8211"
-    env_file:
-      - path: ./.env.bridge
-        required: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8211), 3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
     restart: unless-stopped
     depends_on:
-      plane-api:
-        condition: service_healthy
+      plane-bootstrap:
+        condition: service_completed_successfully
 
 volumes:
   plane-pgdata:
   plane-redisdata:
   plane-rabbitmq:
   plane-uploads:
+  # The token of the MCP bridge and the record of the demo content.
+  plane-bridge:
 
 networks:
   # Plane's proxy dials fixed names (api, web, space, admin, live). They are
