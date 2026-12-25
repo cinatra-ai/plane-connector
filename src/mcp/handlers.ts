@@ -359,6 +359,30 @@ async function exactItemForKey(
   return { item };
 }
 
+/** The item as read by its id, which is the one a write reaches, or a refusal.
+ *  The key was matched on the search result only, so the item that is read must
+ *  carry the requested key too. */
+async function itemForWrite(
+  id: string,
+  naturalKey: string,
+): Promise<{ item: PmWorkItemLocal } | { refused: PlaneToolResult }> {
+  const item = await planeWorkStore.getWorkItem({ id });
+  if (!item) {
+    return {
+      refused: toolRefusal("not_found", `the work item with the natural key "${naturalKey}" no longer exists`),
+    };
+  }
+  if (item.naturalKey !== naturalKey) {
+    return {
+      refused: toolRefusal(
+        "conflict",
+        `work item ${id} no longer carries the natural key "${naturalKey}"; nothing was changed`,
+      ),
+    };
+  }
+  return { item };
+}
+
 /** Create the item for a natural key. An existing item with that key is
  *  returned unchanged (`created: false`); nothing is written over it. */
 export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToolResult> {
@@ -415,8 +439,10 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
       oneAtATimePerKey(keySlot(config, input.naturalKey), async () => {
         const found = await exactItemForKey(input.naturalKey);
         if ("refused" in found) return found.refused;
+        const current = await itemForWrite(found.item.id, input.naturalKey);
+        if ("refused" in current) return current.refused;
         const html = textToHtml(input.body);
-        const comment = await planeWorkStore.addComment({ id: found.item.id, body: html });
+        const comment = await planeWorkStore.addComment({ id: current.item.id, body: html });
         // Plane returns the comment's plain text, or without it the HTML sent.
         const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
         if (comment.body !== html.trim() && collapse(comment.body) !== collapse(input.body)) {
@@ -443,19 +469,14 @@ export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneTool
       oneAtATimePerKey(keySlot(config, input.naturalKey), async () => {
         const found = await exactItemForKey(input.naturalKey);
         if ("refused" in found) return found.refused;
-        const current = await planeWorkStore.getWorkItem({ id: found.item.id });
-        if (!current) {
-          return toolRefusal(
-            "not_found",
-            `the work item with the natural key "${input.naturalKey}" no longer exists`,
-          );
-        }
+        const current = await itemForWrite(found.item.id, input.naturalKey);
+        if ("refused" in current) return current.refused;
         // Only the status changes: no title, dates, assignees or rich text
         // are sent (closeWorkItemStateOnly).
         const item = await planeWorkStore.closeWorkItemStateOnly({
-          id: current.id,
+          id: current.item.id,
           status: input.status ?? "done",
-          expectedVersion: current.version,
+          expectedVersion: current.item.version,
         });
         return toolOk({ item });
       }),
