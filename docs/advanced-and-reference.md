@@ -57,12 +57,13 @@ project; an unknown input field is refused:
   States that it acts outward.
 - `plane_work_items_list` — list the items Cinatra manages in the project.
   States that it does not act outward.
-- `plane_work_item_update` — change the item with a natural key. Only the
-  fields given are changed, out of `title`, `startDate` and `dueDate`. The
-  description (text, status, dependencies), assignees and comments are not
-  changed: text and dependencies are changed in Plane itself. A date cannot be
-  removed. No field to change and a due date before the start date are refused.
-  A call whose values are already in place writes nothing (`updated: false`).
+- `plane_work_item_update` — changes the start and due date of a work item,
+  named by its natural key. Only the dates given are changed, out of
+  `startDate` and `dueDate`. The title, the description (text, status,
+  dependencies), assignees and comments are not changed: text and dependencies
+  are changed in Plane itself. A date cannot be removed. No date to change, a
+  day that does not exist and a due date before the start date are refused.
+  A call whose dates are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
 - `plane_work_item_comment_add` — add a plain-text comment (not read as HTML)

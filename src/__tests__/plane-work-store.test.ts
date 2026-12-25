@@ -1306,7 +1306,10 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
 
 /** A Plane that keeps one set of items: the list search, the detail read and a
  *  PATCH that changes only the fields it is sent. */
-function statefulPlane(items: Array<Record<string, unknown>>, opts: { drop?: string } = {}) {
+function statefulPlane(
+  items: Array<Record<string, unknown>>,
+  opts: { drop?: string; clears?: string } = {},
+) {
   const writes: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
     const method = init.method ?? "GET";
@@ -1318,6 +1321,7 @@ function statefulPlane(items: Array<Record<string, unknown>>, opts: { drop?: str
       for (const [field, value] of Object.entries(body)) {
         if (field !== opts.drop) target[field] = value;
       }
+      if (opts.clears) target[opts.clears] = null;
       return jsonResponse(200, target);
     }
     if (url.includes("/work-items/?")) return jsonResponse(200, { results: items, next_page_results: false });
@@ -1368,14 +1372,6 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     });
   });
 
-  // Breaks if the key marker is lost from the title, which orphans the item.
-  it("a new title sends the title only and keeps the key marker", async () => {
-    const writes = statefulPlane([storedItem()]);
-    const { value } = await update({ naturalKey: KEY, title: "Ship the thing" });
-    expect(writes.map((w) => w.body)).toEqual([{ name: "Ship the thing [cinatra-work:proj1/build]" }]);
-    expect(value.item.title).toBe("Ship the thing");
-  });
-
   // Breaks if the description is sent at all: what a person wrote there by hand,
   // and the status and dependency block, would be rebuilt from plain text.
   it("a date change on hand-written rich text with a dependency block sends no description field", async () => {
@@ -1394,23 +1390,26 @@ describe("plane_work_item_update (cinatra#6285)", () => {
 
   // Breaks if the description or the assignees get into the write, or a comment
   // is made.
-  it("all fields at once send the title and the two dates only", async () => {
+  it("both dates at once send the two dates only", async () => {
     const writes = statefulPlane([storedItem()]);
-    const { value } = await update({ naturalKey: KEY, title: "t", startDate: "2026-08-01", dueDate: "2026-08-02" });
+    const { value } = await update({ naturalKey: KEY, startDate: "2026-08-01", dueDate: "2026-08-02" });
     expect(writes).toHaveLength(1);
-    expect(Object.keys(writes[0].body).sort()).toEqual(["name", "start_date", "target_date"]);
+    expect(Object.keys(writes[0].body).sort()).toEqual(["start_date", "target_date"]);
     expect(writes[0].url).toBe(`${PROJECT_BASE}/work-items/wi-9/`);
     expect(value.item).toMatchObject({ status: "in_progress", assigneeIds: ["member-1"], dependsOn: ["proj1/plan"] });
   });
 
-  // Breaks if text, dependencies, status, assignees or comments become settable
-  // through the tool.
-  it("a body, dependency, status, assignee or comment field is refused with no Plane call", async () => {
+  // Breaks if a title, text, dependencies, status, assignees or comments become
+  // settable through the tool. The date beside the field is a valid change, so
+  // only the field itself can cause the refusal.
+  it("a title, body, dependency, status, assignee or comment field is refused with no Plane call", async () => {
     const writes = statefulPlane([storedItem()]);
-    for (const extra of [{ body: "b" }, { dependsOn: [] }, { status: "done" }, { assigneeIds: [] }, { comment: "x" }]) {
-      const { isError, value } = await update({ naturalKey: KEY, dueDate: "2026-07-20", ...extra });
+    const extras = { title: "t", body: "b", dependsOn: [], status: "done", assigneeIds: [], comment: "x" };
+    for (const [field, extra] of Object.entries(extras)) {
+      const { isError, value } = await update({ naturalKey: KEY, dueDate: "2026-07-20", [field]: extra });
       expect(isError).toBe(true);
       expect(value.error.code).toBe("validation");
+      expect(value.error.message).toMatch(new RegExp(`Unrecognized key.*${field}`));
     }
     expect(writes).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1464,7 +1463,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       expect(isError).toBe(true);
       expect(value.error).toEqual({
         code: "validation",
-        message: "name at least one field to change: title, startDate or dueDate",
+        message: "name at least one date to change: startDate or dueDate",
       });
     }
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1487,12 +1486,29 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(writes).toEqual([]);
   });
 
-  // Breaks if a day that does not exist is sent to Plane.
-  it("a day that does not exist is refused, with no write", async () => {
+  // Breaks if a day that does not exist is sent to Plane, or rolls over into
+  // the next month. Both days are after the stored start date.
+  it.each(["2026-09-31", "2027-02-29"])("a day that does not exist (%s) is refused, with no write", async (day) => {
     const writes = statefulPlane([storedItem()]);
-    const { value } = await update({ naturalKey: KEY, dueDate: "2026-09-31" });
-    expect(value.error.code).toBe("validation");
+    const { value } = await update({ naturalKey: KEY, dueDate: day });
+    expect(value.error).toEqual({ code: "validation", message: `invalid calendar date: ${day}` });
     expect(writes).toEqual([]);
+  });
+
+  // Breaks if 30 February is read as a day in March.
+  it("30 February is refused as a start date, with no write", async () => {
+    const writes = statefulPlane([storedItem({ start_date: "2026-01-10", target_date: "2026-03-20" })]);
+    const { value } = await update({ naturalKey: KEY, startDate: "2026-02-30" });
+    expect(value.error).toEqual({ code: "validation", message: "invalid calendar date: 2026-02-30" });
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if a time part is cut off and the rest is written.
+  it("a date with a time part is refused with no Plane call", async () => {
+    statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, dueDate: "2026-07-20T10:00:00Z" });
+    expect(value.error).toEqual({ code: "validation", message: "dueDate: expected YYYY-MM-DD" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   // Breaks if a repeat writes again (a new version each time) or answers
@@ -1501,7 +1517,6 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const writes = statefulPlane([storedItem()]);
     const args = {
       naturalKey: KEY,
-      title: "Ship the thing",
       startDate: "2026-08-01",
       dueDate: "2026-08-02",
     };
@@ -1521,7 +1536,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const ok = await update({ itemJson });
     expect(ok.value.updated).toBe(true);
     expect(writes.map((w) => w.body)).toEqual([{ start_date: "2026-07-11", target_date: "2026-07-13" }]);
-    const both = await update({ itemJson, title: "extra" });
+    const both = await update({ itemJson, dueDate: "2026-07-14" });
     expect(both.value.error).toEqual({
       code: "validation",
       message: "give the update fields or itemJson, not both",
@@ -1529,27 +1544,44 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(writes).toHaveLength(1);
   });
 
-  // Breaks if caller text can inject a second key marker or a metadata block.
-  it("a reserved token in the title is refused before any write", async () => {
-    const writes = statefulPlane([storedItem()]);
-    for (const args of [{ title: "[cinatra-work-store]" }, { title: "[cinatra-work:other]" }]) {
-      const { value } = await update({ naturalKey: KEY, ...args });
-      expect(value.error.code).toBe("validation");
-    }
-    expect(writes).toEqual([]);
-  });
-
   // Breaks if success is reported for a date Plane silently kept.
   it("a date Plane does not persist is refused as write_verification", async () => {
     statefulPlane([storedItem()], { drop: "target_date" });
     const { value } = await update({ naturalKey: KEY, dueDate: "2026-07-20" });
-    expect(value.error.code).toBe("write_verification");
+    expect(value.error).toEqual({
+      code: "write_verification",
+      message: "Plane does not hold work item wi-9 as it should after the change: dueDate",
+    });
+  });
+
+  // Breaks if only the dates in the PATCH are read back: a requested date that
+  // was already right is not sent, and can still be lost by the write.
+  it("a requested start date that was right and is cleared by the write is write_verification", async () => {
+    const writes = statefulPlane([storedItem()], { clears: "start_date" });
+    const { value } = await update({ naturalKey: KEY, startDate: "2026-07-10", dueDate: "2026-07-20" });
+    expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }]);
+    expect(value.error).toEqual({
+      code: "write_verification",
+      message: "Plane does not hold work item wi-9 as it should after the change: startDate",
+    });
+  });
+
+  // Breaks if a date that was not requested is not compared with the value read
+  // before the write.
+  it("a start date that was not requested and is lost by the write is write_verification", async () => {
+    statefulPlane([storedItem()], { clears: "start_date" });
+    const { value } = await update({ naturalKey: KEY, dueDate: "2026-07-20" });
+    expect(value.error).toEqual({
+      code: "write_verification",
+      message: "Plane does not hold work item wi-9 as it should after the change: startDate",
+    });
   });
 
   // Breaks if the tool is not registered, or its schema strips the unknown
-  // field before the handler can refuse it.
+  // field before the handler can refuse it: the valid new date beside the field
+  // would then be written.
   it("runs through the registration, and an unknown field reaches the handler", async () => {
-    statefulPlane([storedItem()]);
+    const writes = statefulPlane([storedItem()]);
     const tools = new Map<string, { schema: any; run: (args: unknown) => Promise<any> }>();
     registerPlaneConnectorPrimitives({
       registerTool: (name: string, config: { inputSchema: unknown }, run: (args: unknown) => Promise<any>) => {
@@ -1559,7 +1591,9 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const tool = tools.get("plane_work_item_update")!;
     const ok = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-20" }));
     expect(ok.structuredContent.updated).toBe(true);
-    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, status: "done" }));
+    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-25", status: "done" }));
     expect(refused.structuredContent.error.code).toBe("validation");
+    expect(refused.structuredContent.error.message).toMatch(/Unrecognized key.*status/);
+    expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }]);
   });
 });

@@ -100,7 +100,6 @@ export type PmWorkItemPatchLocal = Partial<
  *  left out is not changed. Status, assignees and the description (body, status
  *  and dependencies) are not among them. */
 export type PmWorkItemFieldsLocal = {
-  title?: string;
   startDate?: string;
   dueDate?: string;
 };
@@ -783,9 +782,6 @@ function fieldsPatch(
     );
   }
   const body: Record<string, unknown> = {};
-  if (fields.title !== undefined && fields.title.trim() !== current.title) {
-    body.name = composeTitle(fields.title, current.naturalKey);
-  }
   if (fields.startDate !== undefined && start !== (raw.start_date ?? null)) body.start_date = start;
   // NEVER due_date — only target_date (smoke-proven the due_date field is dropped).
   if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
@@ -916,11 +912,10 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
   },
 
   async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
-    // cinatra#6285: change ONLY the named fields. Unlike updateWorkItem, which
-    // rewrites the whole item, the PATCH holds only the title and dates whose
-    // value differs, so a repeated call writes nothing.
+    // cinatra#6285: change ONLY the named dates. Unlike updateWorkItem, which
+    // rewrites the whole item, the PATCH holds only the dates whose value
+    // differs, so a repeated call writes nothing.
     const { fields } = input;
-    assertNoReservedTokens({ naturalKey: "", status: "todo", title: fields.title ?? "" });
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
@@ -946,16 +941,21 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       );
     }
     const landed = toWorkItem(back);
-    // The dates and the key must read back as they should now be. The title is
-    // not compared: Plane may normalize text.
-    const lost: string[] = [];
-    if (landed.naturalKey !== current.naturalKey) lost.push("naturalKey");
-    if ("start_date" in patch && (landed.startDate ?? null) !== patch.start_date) lost.push("startDate");
-    if ("target_date" in patch && (landed.dueDate ?? null) !== patch.target_date) lost.push("dueDate");
+    // The whole expected state must read back: a named date with its new value,
+    // a date that was not named with the value read before the write, and the
+    // key. A date the PATCH left out can be lost as well as one it carried.
+    const expected = {
+      naturalKey: current.naturalKey,
+      startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
+      dueDate: fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : (current.dueDate ?? null),
+    };
+    const lost = (["naturalKey", "startDate", "dueDate"] as const).filter(
+      (field) => (landed[field] ?? null) !== expected[field],
+    );
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",
-        `Plane did not persist the change of work item ${input.id} as sent: ${lost.join(", ")}`,
+        `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
       );
     }
     return { item: landed, updated: true };

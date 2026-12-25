@@ -205,12 +205,11 @@ export const WorkItemCreateToolSchema = WorkItemCreateSchema.partial()
   .loose();
 
 /** The fields of an update. A field that is left out is not changed. There is
- *  no body, dependency, status, assignee or comment field, and the object is
- *  strict. */
+ *  no title, body, dependency, status, assignee or comment field, and the
+ *  object is strict. */
 export const WorkItemUpdateSchema = z
   .object({
     naturalKey: NaturalKey,
-    title: z.string().min(1).max(500).optional(),
     startDate: CalendarDate.optional(),
     dueDate: CalendarDate.optional(),
   })
@@ -457,9 +456,9 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
   );
 }
 
-/** Change the named fields of the item with this natural key (cinatra#6285):
- *  title, start date, due date. The description (body, status, dependencies),
- *  assignees and comments are not changed. Fields that already hold the given
+/** Change the start and due date of the item with this natural key
+ *  (cinatra#6285). The title, the description (body, status, dependencies),
+ *  assignees and comments are not changed. Dates that already hold the given
  *  values are not written again (`updated: false` when none differs). */
 export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseObjectInput(WorkItemUpdateSchema, "update", raw);
@@ -468,7 +467,7 @@ export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToo
   if (Object.values(fields).every((value) => value === undefined)) {
     return toolRefusal(
       "validation",
-      "name at least one field to change: title, startDate or dueDate",
+      "name at least one date to change: startDate or dueDate",
     );
   }
   return storeCall(() =>
