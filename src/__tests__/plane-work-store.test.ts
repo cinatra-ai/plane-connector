@@ -1019,6 +1019,24 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
         expect(methods()).toEqual(["GET"]);
       });
 
+      // Breaks if the key is checked on the search result only: the item that is
+      // written to may carry another key by the time it is read.
+      it(`${tool}: an item that reads with another key than the search showed is refused, no write`, async () => {
+        const other = { ...own("in_progress"), name: "Build the thing [cinatra-work:proj1/other]" };
+        fetchMock
+          .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+          .mockResolvedValue(jsonResponse(200, other));
+        const out = await call(tool, args);
+        expect(out.serverRejected).toBe(false);
+        if (!out.serverRejected) {
+          expect(out.result.structuredContent.error).toEqual({
+            code: "conflict",
+            message: 'work item wi-1 no longer carries the natural key "proj1/build"; nothing was changed',
+          });
+        }
+        expect(methods()).toEqual(["GET", "GET"]);
+      });
+
       it(`${tool}: an unknown field is a validation refusal, and a key with a reserved label fails the registered schema, no Plane call`, async () => {
         const unknownField = await call(tool, { ...args, projectId: "other" });
         expect(unknownField.serverRejected).toBe(false);
@@ -1032,6 +1050,7 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
     it("plane_work_item_comment_add: sends plain text escaped, one paragraph per line, to the exact item, and returns what Plane stored", async () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse(200, { results: [foreign, own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
         .mockResolvedValueOnce(jsonResponse(201, { id: "cm-1" }))
         .mockResolvedValueOnce(
           jsonResponse(200, { results: [{ id: "cm-1", comment_stripped: "<b>literal</b> & more\n line 2", created_at: "2026-07-02T00:00:00Z" }] }),
@@ -1042,8 +1061,8 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
         expect(out.result.isError).toBeUndefined();
         expect(out.result.structuredContent.comment).toMatchObject({ id: "cm-1", body: "<b>literal</b> & more\n line 2" });
       }
-      expect(fetchMock.mock.calls[1][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/comments/`);
-      expect(JSON.parse(fetchMock.mock.calls[1][1].body as string)).toEqual({
+      expect(fetchMock.mock.calls[2][0]).toBe(`${PROJECT_BASE}/work-items/wi-1/comments/`);
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body as string)).toEqual({
         comment_html: "<p>&lt;b&gt;literal&lt;/b&gt; &amp; more</p><p>line 2</p>",
       });
       everyCallInProject();
@@ -1052,6 +1071,7 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
     it("plane_work_item_comment_add: a comment altered by white space (a b read back as ab) is refused as write_verification", async () => {
       fetchMock
         .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
         .mockResolvedValueOnce(jsonResponse(201, { id: "cm-2" }))
         .mockResolvedValueOnce(jsonResponse(200, { results: [{ id: "cm-2", comment_stripped: "ab", created_at: "2026-07-02T00:00:00Z" }] }));
       const out = await call("plane_work_item_comment_add", { naturalKey: "proj1/build", body: "a b" });
@@ -1117,6 +1137,25 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       const out = await call("plane_work_item_close", { naturalKey: "proj1/build", status: "cancelled" });
       if (!out.serverRejected) expect(refusalCode(out.result)).toBe("conflict");
       expect(methods().every((m) => m === "GET")).toBe(true);
+    });
+
+    // Breaks if the key is compared on an earlier read only: the close reads the
+    // item once more, and that read is the one the write is built from.
+    it("plane_work_item_close: an item whose key differs only on the last read, at an unchanged version, is refused, no write", async () => {
+      const other = { ...own("in_progress"), name: "Build the thing [cinatra-work:proj1/other]" };
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValue(jsonResponse(200, other));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) {
+        expect(out.result.structuredContent.error).toEqual({
+          code: "conflict",
+          message: 'work item wi-1 no longer carries the natural key "proj1/build"; nothing was changed',
+        });
+      }
+      expect(methods()).toEqual(["GET", "GET", "GET"]);
     });
   });
 
