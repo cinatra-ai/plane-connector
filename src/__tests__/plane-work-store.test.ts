@@ -20,7 +20,11 @@
 //   - comments create + read-back.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planeWorkStore, PlaneWorkStoreError } from "../plane-work-store";
-import { planeWorkItemCreateHandler, planeWorkItemsListHandler } from "../mcp/handlers";
+import {
+  planeWorkItemCreateHandler,
+  planeWorkItemsListHandler,
+  planeWorkItemUpdateHandler,
+} from "../mcp/handlers";
 import { registerPlaneConnectorPrimitives } from "../mcp/module";
 import {
   registerPlaneConnector,
@@ -1295,5 +1299,271 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
     expect(err).toBeInstanceOf(PlaneWorkStoreError);
     expect(err.code).toBe("write_verification");
     expect(String(err.message)).toMatch(/status sent "in_progress" landed "backlog"/);
+  });
+});
+
+// ── plane_work_item_update (cinatra#6285) ───────────────────────────────────
+
+/** A Plane that keeps one set of items: the list search, the detail read and a
+ *  PATCH that changes only the fields it is sent. */
+function statefulPlane(items: Array<Record<string, unknown>>, opts: { drop?: string } = {}) {
+  const writes: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
+  fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+    const method = init.method ?? "GET";
+    if (method !== "GET") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      writes.push({ method, url, body });
+      const target = items.find((i) => url === `${PROJECT_BASE}/work-items/${i.id}/`);
+      if (!target || method !== "PATCH") return jsonResponse(404, {});
+      for (const [field, value] of Object.entries(body)) {
+        if (field !== opts.drop) target[field] = value;
+      }
+      return jsonResponse(200, target);
+    }
+    if (url.includes("/work-items/?")) return jsonResponse(200, { results: items, next_page_results: false });
+    const found = items.find((i) => url === `${PROJECT_BASE}/work-items/${i.id}/`);
+    return found ? jsonResponse(200, found) : jsonResponse(404, {});
+  });
+  return writes;
+}
+
+/** An item as real Plane CE holds it: rich text a person wrote, then the block. */
+function storedItem(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "wi-9",
+    name: "Build the thing [cinatra-work:proj1/build]",
+    description_html:
+      '<p class="x"><strong>Do the build</strong></p><p></p><p>[cinatra-work-store]</p><p>status: in_progress</p><p>deps: proj1/plan</p><p>[/cinatra-work-store]</p>',
+    start_date: "2026-07-10",
+    target_date: "2026-07-12",
+    assignees: ["member-1"],
+    updated_at: "2026-07-01T00:00:00Z",
+    ...over,
+  };
+}
+
+async function update(args: Record<string, unknown>) {
+  const result = await planeWorkItemUpdateHandler(args);
+  return { isError: result.isError === true, value: result.structuredContent as Record<string, any> };
+}
+
+const KEY = "proj1/build";
+
+describe("plane_work_item_update (cinatra#6285)", () => {
+  // Breaks if the whole item is rewritten: the rich text, the title or the
+  // assignees would be sent back and overwrite what a person did meanwhile.
+  it("a new due date sends that date only, as target_date", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, dueDate: "2026-07-20" });
+    expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }]);
+    expect(value.updated).toBe(true);
+    expect(value.item).toMatchObject({
+      naturalKey: KEY,
+      title: "Build the thing",
+      status: "in_progress",
+      startDate: "2026-07-10",
+      dueDate: "2026-07-20",
+      assigneeIds: ["member-1"],
+      dependsOn: ["proj1/plan"],
+    });
+  });
+
+  // Breaks if the key marker is lost from the title, which orphans the item.
+  it("a new title sends the title only and keeps the key marker", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, title: "Ship the thing" });
+    expect(writes.map((w) => w.body)).toEqual([{ name: "Ship the thing [cinatra-work:proj1/build]" }]);
+    expect(value.item.title).toBe("Ship the thing");
+  });
+
+  // Breaks if a new body resets the status to the default or drops the deps.
+  it("a new body keeps the stored status and dependencies", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, body: "new text" });
+    expect(writes).toHaveLength(1);
+    expect(Object.keys(writes[0].body)).toEqual(["description_html"]);
+    expect(value.item).toMatchObject({ body: "new text", status: "in_progress", dependsOn: ["proj1/plan"] });
+  });
+
+  // Breaks if the description is rebuilt from its plain text: formatting a
+  // person wrote in Plane would be flattened by a change of dependencies.
+  it("new dependencies change only the deps line of the stored HTML", async () => {
+    const item = storedItem();
+    const before = item.description_html as string;
+    const writes = statefulPlane([item]);
+    const { value } = await update({ naturalKey: KEY, dependsOn: ["proj1/plan", "proj1/design"] });
+    expect(writes.map((w) => w.body)).toEqual([
+      { description_html: before.replace("deps: proj1/plan", "deps: proj1/plan|proj1/design") },
+    ]);
+    expect(value.item.dependsOn).toEqual(["proj1/plan", "proj1/design"]);
+  });
+
+  // Breaks if status or assignees get into the write, or a comment is made.
+  it("all fields at once still send no status, assignee or comment", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const { value } = await update({
+      naturalKey: KEY,
+      title: "t",
+      body: "b",
+      startDate: "2026-08-01",
+      dueDate: "2026-08-02",
+      dependsOn: [],
+    });
+    expect(writes).toHaveLength(1);
+    expect(Object.keys(writes[0].body).sort()).toEqual(["description_html", "name", "start_date", "target_date"]);
+    expect(writes[0].url).toBe(`${PROJECT_BASE}/work-items/wi-9/`);
+    expect(writes[0].body.description_html).toContain("status: in_progress");
+    expect(value.item.assigneeIds).toEqual(["member-1"]);
+  });
+
+  // Breaks if status, assignees or comments become settable through the tool.
+  it("a status, assignee or comment field is refused with no Plane call", async () => {
+    const writes = statefulPlane([storedItem()]);
+    for (const extra of [{ status: "done" }, { assigneeIds: [] }, { comment: "x" }]) {
+      const { isError, value } = await update({ naturalKey: KEY, dueDate: "2026-07-20", ...extra });
+      expect(isError).toBe(true);
+      expect(value.error.code).toBe("validation");
+    }
+    expect(writes).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Breaks if an unknown key creates an item or changes another one.
+  it("an unknown item is refused in a plain sentence, with no write", async () => {
+    const writes = statefulPlane([]);
+    const { isError, value } = await update({ naturalKey: "proj1/none", dueDate: "2026-07-20" });
+    expect(isError).toBe(true);
+    expect(value.error).toEqual({
+      code: "not_found",
+      message: 'no work item with the natural key "proj1/none" in the configured Plane project',
+    });
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if one of two items with the same key is changed by a guess.
+  it("an ambiguous key is refused as conflict, with no write", async () => {
+    const writes = statefulPlane([storedItem(), storedItem({ id: "wi-10" })]);
+    const { value } = await update({ naturalKey: KEY, dueDate: "2026-07-20" });
+    expect(value.error.code).toBe("conflict");
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if a call that names nothing is reported as a change.
+  it("an empty change is refused with no Plane call, in both forms", async () => {
+    statefulPlane([storedItem()]);
+    for (const args of [{ naturalKey: KEY }, { itemJson: JSON.stringify({ naturalKey: KEY }) }]) {
+      const { isError, value } = await update(args);
+      expect(isError).toBe(true);
+      expect(value.error).toEqual({
+        code: "validation",
+        message: "name at least one field to change: title, body, startDate, dueDate or dependsOn",
+      });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Breaks if the dates are not compared, or only when both are given: Plane
+  // itself compares them only within one request.
+  it.each([
+    [{ startDate: "2026-08-05", dueDate: "2026-08-01" }, "2026-08-01", "2026-08-05"],
+    [{ dueDate: "2026-07-09" }, "2026-07-09", "2026-07-10"],
+    [{ startDate: "2026-07-13" }, "2026-07-12", "2026-07-13"],
+  ])("a due date before the start date is refused (%o), with no write", async (dates, due, start) => {
+    const writes = statefulPlane([storedItem()]);
+    const { isError, value } = await update({ naturalKey: KEY, ...dates });
+    expect(isError).toBe(true);
+    expect(value.error).toEqual({
+      code: "validation",
+      message: `the due date ${due} is before the start date ${start}; nothing was changed`,
+    });
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if a day that does not exist is sent to Plane.
+  it("a day that does not exist is refused, with no write", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, dueDate: "2026-09-31" });
+    expect(value.error.code).toBe("validation");
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if a repeat writes again (a new version each time) or answers
+  // another item.
+  it("the same call twice gives the same item and writes once", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const args = {
+      naturalKey: KEY,
+      title: "Ship the thing",
+      body: "new text",
+      startDate: "2026-08-01",
+      dueDate: "2026-08-02",
+      dependsOn: ["proj1/design"],
+    };
+    const first = await update(args);
+    const second = await update(args);
+    expect(writes).toHaveLength(1);
+    expect(first.value.updated).toBe(true);
+    expect(second.value.updated).toBe(false);
+    expect(second.value.item).toEqual(first.value.item);
+  });
+
+  // Breaks if the text form a flow step sends is not accepted, or if it can be
+  // mixed with direct fields that the released card did not show.
+  it("takes the object as itemJson, and refuses both forms together", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const itemJson = JSON.stringify({ naturalKey: KEY, startDate: "2026-07-11", dueDate: "2026-07-13" });
+    const ok = await update({ itemJson });
+    expect(ok.value.updated).toBe(true);
+    expect(writes.map((w) => w.body)).toEqual([{ start_date: "2026-07-11", target_date: "2026-07-13" }]);
+    const both = await update({ itemJson, title: "extra" });
+    expect(both.value.error).toEqual({
+      code: "validation",
+      message: "give the update fields or itemJson, not both",
+    });
+    expect(writes).toHaveLength(1);
+  });
+
+  // Breaks if caller text can inject a second metadata block.
+  it("a reserved token in the title or body is refused before any write", async () => {
+    const writes = statefulPlane([storedItem()]);
+    for (const args of [{ body: "[cinatra-work-store]" }, { title: "[cinatra-work:other]" }]) {
+      const { value } = await update({ naturalKey: KEY, ...args });
+      expect(value.error.code).toBe("validation");
+    }
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if an item that lost its block is written over with a default status.
+  it("an item without a readable block is refused for a body or deps change", async () => {
+    const writes = statefulPlane([storedItem({ description_html: "<p>written by hand</p>" })]);
+    for (const args of [{ body: "new" }, { dependsOn: ["proj1/design"] }]) {
+      const { value } = await update({ naturalKey: KEY, ...args });
+      expect(value.error.code).toBe("conflict");
+    }
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if success is reported for a date Plane silently kept.
+  it("a date Plane does not persist is refused as write_verification", async () => {
+    statefulPlane([storedItem()], { drop: "target_date" });
+    const { value } = await update({ naturalKey: KEY, dueDate: "2026-07-20" });
+    expect(value.error.code).toBe("write_verification");
+  });
+
+  // Breaks if the tool is not registered, or its schema strips the unknown
+  // field before the handler can refuse it.
+  it("runs through the registration, and an unknown field reaches the handler", async () => {
+    statefulPlane([storedItem()]);
+    const tools = new Map<string, { schema: any; run: (args: unknown) => Promise<any> }>();
+    registerPlaneConnectorPrimitives({
+      registerTool: (name: string, config: { inputSchema: unknown }, run: (args: unknown) => Promise<any>) => {
+        tools.set(name, { schema: config.inputSchema, run });
+      },
+    } as unknown as Parameters<typeof registerPlaneConnectorPrimitives>[0]);
+    const tool = tools.get("plane_work_item_update")!;
+    const ok = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-20" }));
+    expect(ok.structuredContent.updated).toBe(true);
+    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, status: "done" }));
+    expect(refused.structuredContent.error.code).toBe("validation");
   });
 });

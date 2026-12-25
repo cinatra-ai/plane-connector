@@ -57,6 +57,14 @@ project; an unknown input field is refused:
   States that it acts outward.
 - `plane_work_items_list` — list the items Cinatra manages in the project.
   States that it does not act outward.
+- `plane_work_item_update` — change the item with a natural key. Only the
+  fields given are changed, out of `title`, `body`, `startDate`, `dueDate` and
+  `dependsOn` (the whole new list). Status, assignees and comments are not
+  changed, and a date cannot be removed. No field to change and a due date
+  before the start date are refused. A call whose values are already in place
+  writes nothing (`updated: false`). The object may also be given as `itemJson`,
+  so a flow step without a model can call it as a publishing step. States that
+  it acts outward.
 - `plane_work_item_comment_add` — add a plain-text comment (not read as HTML)
   to the item with a natural key. A flow step without a model can call it as a
   publishing step. States that it acts outward.
@@ -64,13 +72,19 @@ project; an unknown input field is refused:
   cancelled. A flow step without a model can call it as a publishing step.
   States that it acts outward.
 
-Comment and close address only the item whose key is exactly the given key; an
-unknown or ambiguous key is refused before any write.
+Update, comment and close address only the item whose key is exactly the given
+key; an unknown or ambiguous key is refused before any write.
+
+Two limits of an update. Plane compares start and due date only when one request
+carries both, so the connector compares a single given date with the stored one.
+Dependencies are kept in the connector's block in the item's description, not as
+Plane relations, so Plane does not draw them.
 
 Every tool declares the five markings of the MCP standard: a title and whether
 it only reads, may overwrite, is safe to repeat and reaches an outside system.
 `plane_instances_list` reads only this instance. Create only adds, a repeated
-comment adds another comment, and close overwrites the previous status. Close
+comment adds another comment, update overwrites the values of the given fields
+and close overwrites the previous status. Close
 counts as safe to repeat for the resulting status only: each call still sends
 the update to Plane.
 

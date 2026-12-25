@@ -13,6 +13,8 @@ import {
   WorkItemsListSchema,
   planeWorkItemCommentAddHandler,
   planeWorkItemCloseHandler,
+  planeWorkItemUpdateHandler,
+  WorkItemUpdateToolSchema,
   WorkItemCommentAddToolSchema,
   WorkItemCloseSchema,
 } from "./handlers";
@@ -45,6 +47,8 @@ const PUBLISHING_STEP = { passthroughStep: "publishing" as const };
 //   - each comment call adds one more comment, so it is not idempotent.
 //   - close overwrites the status the item had, so it is destructive;
 //     repeating it with the same status changes nothing more.
+//   - update overwrites the values of the named fields, so it is destructive;
+//     a repeated call finds the values in place and writes nothing.
 function jsonResult<T>(value: T) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(value) }],
@@ -169,6 +173,33 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
       outward: "none",
     },
     async (raw) => planeWorkItemsListHandler(raw),
+  );
+
+  // cinatra#6285: update. It changes an item in Plane that the project's people
+  // see, so like create and close it states `outward: {}` (free text and dates,
+  // no stored Cinatra item, so no subject) and is a publishing step: a flow step
+  // without a model calls it only on a card a person released. Which fields
+  // change differs from call to call, so such a step gives the object as
+  // `itemJson`, as the create step does. The handler's strict check refuses any
+  // other field, so status, assignees and comments cannot be set through it.
+  server.registerTool(
+    "plane_work_item_update",
+    {
+      title: "plane_work_item_update",
+      description:
+        "Change the work item with this `naturalKey` in the configured Plane project. Only the fields given are changed, out of `title`, `body`, `startDate`, `dueDate` and `dependsOn` (the whole new list of natural keys). Status, assignees and comments are not changed, and a date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, and a due date before the start date. Dependencies are kept in the connector's block in the item's description, not as Plane relations.",
+      annotations: {
+        title: "Update a Plane work item",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      inputSchema: WorkItemUpdateToolSchema,
+      outward: {},
+      ...PUBLISHING_STEP,
+    },
+    async (raw) => planeWorkItemUpdateHandler(raw),
   );
 
   // cinatra#6303: comment and close. Each changes an item in Plane, which the

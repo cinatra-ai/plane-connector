@@ -23,3 +23,4 @@ Mirrors cinatra agent-run triggers into [Plane](https://plane.so) work items (pr
 - ✓ Encrypted PAT at rest (AES-256-GCM, host instance key); decrypted in-process only and sent as `X-API-Key`
 - ✓ Read-back via `readTriggerTask`: reads pause/cron/schedule state from Plane; a clean 404 tears down the schedule; any other error fail-opens (trigger fires)
 - ✓ MCP primitives: `plane_status` (health probe), `plane_instances_list`, `plane_projects_list`
+- ✓ Work-item tools for agents: `plane_work_item_create`, `plane_work_items_list`, `plane_work_item_update` (only the given fields: title, body, start date, due date, dependencies), `plane_work_item_comment_add`, `plane_work_item_close`

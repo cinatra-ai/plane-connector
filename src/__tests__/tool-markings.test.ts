@@ -32,6 +32,7 @@ describe("the five markings each Plane tool declares", () => {
       plane_projects_list: marks("List Plane projects", true, false, true, true),
       plane_work_item_create: marks("Create a Plane work item", false, false, true, true),
       plane_work_items_list: marks("List Plane work items", true, false, true, true),
+      plane_work_item_update: marks("Update a Plane work item", false, true, true, true),
       plane_work_item_comment_add: marks("Comment on a Plane work item", false, false, false, true),
       plane_work_item_close: marks("Close a Plane work item", false, true, true, true),
     });
