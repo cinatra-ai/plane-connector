@@ -135,6 +135,7 @@ interface PlaneWorkStoreImpl {
   }): Promise<PmWorkItemLocal>;
   closeWorkItemStateOnly(input: {
     id: string;
+    naturalKey: string;
     status: "done" | "cancelled";
     expectedVersion?: string;
   }): Promise<PmWorkItemLocal>;
@@ -882,6 +883,14 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
     }
     const current = toWorkItem(raw);
+    // This is the last read before the write, so the requested key is compared
+    // here too: the version can be unchanged while the key is another one.
+    if (current.naturalKey !== input.naturalKey) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `work item ${input.id} no longer carries the natural key "${input.naturalKey}"; nothing was changed`,
+      );
+    }
     if (input.expectedVersion !== undefined && input.expectedVersion !== current.version) {
       throw new PlaneWorkStoreError(
         "conflict",

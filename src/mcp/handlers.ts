@@ -475,6 +475,7 @@ export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneTool
         // are sent (closeWorkItemStateOnly).
         const item = await planeWorkStore.closeWorkItemStateOnly({
           id: current.item.id,
+          naturalKey: input.naturalKey,
           status: input.status ?? "done",
           expectedVersion: current.item.version,
         });

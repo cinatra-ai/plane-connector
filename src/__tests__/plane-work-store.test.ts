@@ -1134,6 +1134,25 @@ describe("plane_work_item_* tools (cinatra#6285)", () => {
       if (!out.serverRejected) expect(refusalCode(out.result)).toBe("conflict");
       expect(methods().every((m) => m === "GET")).toBe(true);
     });
+
+    // Breaks if the key is compared on an earlier read only: the close reads the
+    // item once more, and that read is the one the write is built from.
+    it("plane_work_item_close: an item whose key differs only on the last read, at an unchanged version, is refused, no write", async () => {
+      const other = { ...own("in_progress"), name: "Build the thing [cinatra-work:proj1/other]" };
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse(200, { results: [own("in_progress")], next_cursor: null }))
+        .mockResolvedValueOnce(jsonResponse(200, own("in_progress")))
+        .mockResolvedValue(jsonResponse(200, other));
+      const out = await call("plane_work_item_close", { naturalKey: "proj1/build" });
+      expect(out.serverRejected).toBe(false);
+      if (!out.serverRejected) {
+        expect(out.result.structuredContent.error).toEqual({
+          code: "conflict",
+          message: 'work item wi-1 no longer carries the natural key "proj1/build"; nothing was changed',
+        });
+      }
+      expect(methods()).toEqual(["GET", "GET", "GET"]);
+    });
   });
 
   describe("a configuration that cannot be read", () => {
