@@ -40,6 +40,7 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
       plane_projects_list: "none",
       plane_work_item_create: {},
       plane_work_items_list: "none",
+      plane_work_item_update: {},
       plane_work_item_comment_add: {},
       plane_work_item_close: {},
     });
@@ -58,12 +59,17 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
   });
 
   it("states outward with no subject on each work-item write (free text, no stored item)", () => {
-    for (const name of ["plane_work_item_create", "plane_work_item_comment_add", "plane_work_item_close"]) {
+    for (const name of [
+      "plane_work_item_create",
+      "plane_work_item_update",
+      "plane_work_item_comment_add",
+      "plane_work_item_close",
+    ]) {
       expect(registeredConfigs().get(name)?.outward).toEqual({});
     }
   });
 
-  it("declares the three work-item writes, and only them, as publishing steps (cinatra#6285)", () => {
+  it("declares the four work-item writes, and only them, as publishing steps (cinatra#6285)", () => {
     const declared = Object.fromEntries(
       [...registeredConfigs()]
         .filter(([, config]) => "passthroughStep" in config)
@@ -71,10 +77,16 @@ describe("what each Plane tool states about acting outward (cinatra#4515)", () =
     );
     expect(declared).toEqual({
       plane_work_item_create: "publishing",
+      plane_work_item_update: "publishing",
       plane_work_item_comment_add: "publishing",
       plane_work_item_close: "publishing",
     });
-    for (const name of ["plane_work_item_create", "plane_work_item_comment_add", "plane_work_item_close"]) {
+    for (const name of [
+      "plane_work_item_create",
+      "plane_work_item_update",
+      "plane_work_item_comment_add",
+      "plane_work_item_close",
+    ]) {
       expect(registeredConfigs().get(name)?.outward).toEqual({});
     }
   });

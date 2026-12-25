@@ -96,6 +96,13 @@ export type PmWorkItemDraftLocal = Omit<PmWorkItemLocal, "id" | "version">;
 export type PmWorkItemPatchLocal = Partial<
   Omit<PmWorkItemLocal, "id" | "naturalKey" | "version">
 >;
+/** The fields `updateWorkItemFields` may change (cinatra#6285). A field that is
+ *  left out is not changed. Status, assignees and the description (body, status
+ *  and dependencies) are not among them. */
+export type PmWorkItemFieldsLocal = {
+  startDate?: string;
+  dueDate?: string;
+};
 export type PmWorkItemCommentLocal = {
   id: string;
   body: string;
@@ -133,6 +140,11 @@ interface PlaneWorkStoreImpl {
     status?: "done" | "cancelled";
     expectedVersion?: string;
   }): Promise<PmWorkItemLocal>;
+  updateWorkItemFields(input: {
+    id: string;
+    naturalKey: string;
+    fields: PmWorkItemFieldsLocal;
+  }): Promise<{ item: PmWorkItemLocal; updated: boolean }>;
   closeWorkItemStateOnly(input: {
     id: string;
     status: "done" | "cancelled";
@@ -747,6 +759,35 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
   return readBackAndAssert(id, desired);
 }
 
+// ── Changing named fields only (cinatra#6285) ───────────────────────────────
+
+/** The write body that changes `raw` to the named fields, holding only the
+ *  Plane fields whose value differs. It never holds `description_html`, where
+ *  the body, status and dependencies are kept and where a person may have
+ *  written by hand, nor `assignees`. Refuses, before any write, a date that is
+ *  not a calendar date and a due date that would be before the start date. */
+function fieldsPatch(
+  raw: PlaneWorkItem,
+  current: PmWorkItemLocal,
+  fields: PmWorkItemFieldsLocal,
+): Record<string, unknown> {
+  const start = fields.startDate !== undefined ? toCalendarDate(fields.startDate) : toCalendarDate(current.startDate);
+  const due = fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : toCalendarDate(current.dueDate);
+  // Plane compares the two dates only when one request carries both, so a single
+  // named date is compared here with the stored one.
+  if ((fields.startDate !== undefined || fields.dueDate !== undefined) && start && due && due < start) {
+    throw new PlaneWorkStoreError(
+      "validation",
+      `the due date ${due} is before the start date ${start}; nothing was changed`,
+    );
+  }
+  const body: Record<string, unknown> = {};
+  if (fields.startDate !== undefined && start !== (raw.start_date ?? null)) body.start_date = start;
+  // NEVER due_date — only target_date (smoke-proven the due_date field is dropped).
+  if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
+  return body;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // The Plane work-store implementation
 // ═══════════════════════════════════════════════════════════════════════════
@@ -868,6 +909,56 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     }
     const desired = applyPatch(currentItem, input.patch);
     return patchToDraft(input.id, desired);
+  },
+
+  async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
+    // cinatra#6285: change ONLY the named dates. Unlike updateWorkItem, which
+    // rewrites the whole item, the PATCH holds only the dates whose value
+    // differs, so a repeated call writes nothing.
+    const { fields } = input;
+    const raw = await getRawById(input.id);
+    if (!raw) {
+      throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
+    }
+    const current = toWorkItem(raw);
+    // The key was matched on the search result. The item read here is the one
+    // that would be written, so it must carry that key too.
+    if (current.naturalKey !== input.naturalKey) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `work item ${input.id} no longer carries the natural key "${input.naturalKey}"; nothing was changed`,
+      );
+    }
+    const patch = fieldsPatch(raw, current, fields);
+    if (Object.keys(patch).length === 0) return { item: current, updated: false };
+    await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, patch);
+
+    const back = await getRawById(input.id);
+    if (!back) {
+      throw new PlaneWorkStoreError(
+        "write_verification",
+        `Plane write of ${current.naturalKey} reported success but the item could not be read back`,
+      );
+    }
+    const landed = toWorkItem(back);
+    // The whole expected state must read back: a named date with its new value,
+    // a date that was not named with the value read before the write, and the
+    // key. A date the PATCH left out can be lost as well as one it carried.
+    const expected = {
+      naturalKey: current.naturalKey,
+      startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
+      dueDate: fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : (current.dueDate ?? null),
+    };
+    const lost = (["naturalKey", "startDate", "dueDate"] as const).filter(
+      (field) => (landed[field] ?? null) !== expected[field],
+    );
+    if (lost.length > 0) {
+      throw new PlaneWorkStoreError(
+        "write_verification",
+        `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
+      );
+    }
+    return { item: landed, updated: true };
   },
 
   async closeWorkItemStateOnly(input): Promise<PmWorkItemLocal> {

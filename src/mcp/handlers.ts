@@ -153,7 +153,7 @@ export async function planeProjectsListHandler(): Promise<PlaneProject[]> {
 // `/workspaces/{slug}/projects/{projectId}/` of the stored instance, and no
 // input names a workspace, a project or a Plane id. Input objects are strict:
 // an unknown field is refused. Create never writes over an existing item: it
-// returns that item unchanged.
+// returns that item unchanged. Update changes only the fields it is given.
 
 // A natural key is carried in the Plane title marker `[cinatra-work:<key>]` and
 // joined with `|` in the dependency list, so `]`, `|` and white space are kept
@@ -204,16 +204,41 @@ export const WorkItemCreateToolSchema = WorkItemCreateSchema.partial()
   })
   .loose();
 
-/** The create input: the direct fields, or the object in `itemJson`. */
-function parseCreateInput(
+/** The fields of an update. A field that is left out is not changed. There is
+ *  no title, body, dependency, status, assignee or comment field, and the
+ *  object is strict. */
+export const WorkItemUpdateSchema = z
+  .object({
+    naturalKey: NaturalKey,
+    startDate: CalendarDate.optional(),
+    dueDate: CalendarDate.optional(),
+  })
+  .strict();
+
+/** The schema the update tool registers, in the two forms the create tool takes. */
+export const WorkItemUpdateToolSchema = WorkItemUpdateSchema.partial()
+  .extend({
+    itemJson: z
+      .string()
+      .optional()
+      .describe(
+        "The whole update object as the text of a JSON object, for a caller that can send only text. Give the fields or itemJson, not both.",
+      ),
+  })
+  .loose();
+
+/** A create or update input: the direct fields, or the object in `itemJson`. */
+function parseObjectInput<T>(
+  schema: z.ZodType<T>,
+  verb: "create" | "update",
   raw: unknown,
-): { input: z.infer<typeof WorkItemCreateSchema> } | { refused: PlaneToolResult } {
+): { input: T } | { refused: PlaneToolResult } {
   if (raw === null || typeof raw !== "object" || !("itemJson" in raw)) {
-    return parseToolInput(WorkItemCreateSchema, raw);
+    return parseToolInput(schema, raw);
   }
   const { itemJson, ...rest } = raw as Record<string, unknown>;
   if (Object.keys(rest).length > 0) {
-    return { refused: toolRefusal("validation", "give the create fields or itemJson, not both") };
+    return { refused: toolRefusal("validation", `give the ${verb} fields or itemJson, not both`) };
   }
   if (typeof itemJson !== "string") {
     return { refused: toolRefusal("validation", "itemJson must be the text of a JSON object") };
@@ -232,7 +257,7 @@ function parseCreateInput(
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { refused: toolRefusal("validation", "itemJson must be the text of a JSON object") };
   }
-  return parseToolInput(WorkItemCreateSchema, parsed);
+  return parseToolInput(schema, parsed);
 }
 
 export const WorkItemsListSchema = z.object({}).strict();
@@ -362,7 +387,7 @@ async function exactItemForKey(
 /** Create the item for a natural key. An existing item with that key is
  *  returned unchanged (`created: false`); nothing is written over it. */
 export async function planeWorkItemCreateHandler(raw: unknown): Promise<PlaneToolResult> {
-  const parsed = parseCreateInput(raw);
+  const parsed = parseObjectInput(WorkItemCreateSchema, "create", raw);
   if ("refused" in parsed) return parsed.refused;
   const input = parsed.input;
   // The configuration is read once for the whole call: the lock's project and
@@ -426,6 +451,32 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
           );
         }
         return toolOk({ naturalKey: input.naturalKey, comment });
+      }),
+    ),
+  );
+}
+
+/** Change the start and due date of the item with this natural key
+ *  (cinatra#6285). The title, the description (body, status, dependencies),
+ *  assignees and comments are not changed. Dates that already hold the given
+ *  values are not written again (`updated: false` when none differs). */
+export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToolResult> {
+  const parsed = parseObjectInput(WorkItemUpdateSchema, "update", raw);
+  if ("refused" in parsed) return parsed.refused;
+  const { naturalKey, ...fields } = parsed.input;
+  if (Object.values(fields).every((value) => value === undefined)) {
+    return toolRefusal(
+      "validation",
+      "name at least one date to change: startDate or dueDate",
+    );
+  }
+  return storeCall(() =>
+    withPinnedPlaneInstance((config) =>
+      oneAtATimePerKey(keySlot(config, naturalKey), async () => {
+        const found = await exactItemForKey(naturalKey);
+        if ("refused" in found) return found.refused;
+        const result = await planeWorkStore.updateWorkItemFields({ id: found.item.id, naturalKey, fields });
+        return toolOk({ updated: result.updated, item: result.item });
       }),
     ),
   );
