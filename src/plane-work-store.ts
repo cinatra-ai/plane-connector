@@ -97,13 +97,12 @@ export type PmWorkItemPatchLocal = Partial<
   Omit<PmWorkItemLocal, "id" | "naturalKey" | "version">
 >;
 /** The fields `updateWorkItemFields` may change (cinatra#6285). A field that is
- *  left out is not changed. Status and assignees are not among them. */
+ *  left out is not changed. Status, assignees and the description (body, status
+ *  and dependencies) are not among them. */
 export type PmWorkItemFieldsLocal = {
   title?: string;
-  body?: string;
   startDate?: string;
   dueDate?: string;
-  dependsOn?: string[];
 };
 export type PmWorkItemCommentLocal = {
   id: string;
@@ -144,6 +143,7 @@ interface PlaneWorkStoreImpl {
   }): Promise<PmWorkItemLocal>;
   updateWorkItemFields(input: {
     id: string;
+    naturalKey: string;
     fields: PmWorkItemFieldsLocal;
   }): Promise<{ item: PmWorkItemLocal; updated: boolean }>;
   closeWorkItemStateOnly(input: {
@@ -762,24 +762,11 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
-/** The stored `description_html` with only the `deps:` line of its LAST
- *  metadata block replaced, so the rich text a person wrote is kept. Null when
- *  the stored HTML holds no such block or line. */
-function replaceStoredDeps(html: string, dependsOn: string[]): string | null {
-  const open = html.lastIndexOf(META_OPEN);
-  const close = open === -1 ? -1 : html.indexOf(META_CLOSE, open);
-  if (open === -1 || close === -1) return null;
-  const block = html.slice(open, close);
-  const depsLine = /deps:[^<\r\n]*/i;
-  if (!depsLine.test(block)) return null;
-  // A natural key holds no character that HTML would need escaped.
-  return html.slice(0, open) + block.replace(depsLine, () => `deps: ${dependsOn.join("|")}`) + html.slice(close);
-}
-
 /** The write body that changes `raw` to the named fields, holding only the
- *  Plane fields whose value differs. `status` and `assignees` are never in it.
- *  Refuses, before any write, a date that is not a calendar date and a due date
- *  that would be before the start date. */
+ *  Plane fields whose value differs. It never holds `description_html`, where
+ *  the body, status and dependencies are kept and where a person may have
+ *  written by hand, nor `assignees`. Refuses, before any write, a date that is
+ *  not a calendar date and a due date that would be before the start date. */
 function fieldsPatch(
   raw: PlaneWorkItem,
   current: PmWorkItemLocal,
@@ -802,26 +789,6 @@ function fieldsPatch(
   if (fields.startDate !== undefined && start !== (raw.start_date ?? null)) body.start_date = start;
   // NEVER due_date — only target_date (smoke-proven the due_date field is dropped).
   if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
-
-  const newBody = fields.body !== undefined && fields.body.trim() !== (current.body ?? "");
-  const newDeps = fields.dependsOn !== undefined && !sameSet(fields.dependsOn, current.dependsOn ?? []);
-  if (!newBody && !newDeps) return body;
-  const dependsOn = fields.dependsOn ?? current.dependsOn ?? [];
-  let html: string | null = null;
-  if (newBody) {
-    // The text is replaced, so the block is written anew with the stored status.
-    const status = parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "");
-    if (status !== null) html = textToHtml(composeDescription(fields.body, status, dependsOn));
-  } else {
-    html = replaceStoredDeps(raw.description_html ?? "", dependsOn);
-  }
-  if (html === null) {
-    throw new PlaneWorkStoreError(
-      "conflict",
-      `work item ${current.id} has no metadata block in its stored HTML that can be changed; it is not written over`,
-    );
-  }
-  body.description_html = html;
   return body;
 }
 
@@ -950,20 +917,23 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
 
   async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
     // cinatra#6285: change ONLY the named fields. Unlike updateWorkItem, which
-    // rewrites the whole item, the PATCH holds only the fields whose value
-    // differs, so a repeated call writes nothing.
+    // rewrites the whole item, the PATCH holds only the title and dates whose
+    // value differs, so a repeated call writes nothing.
     const { fields } = input;
-    assertNoReservedTokens({
-      naturalKey: "",
-      status: "todo",
-      title: fields.title ?? "",
-      body: fields.body ?? "",
-    });
+    assertNoReservedTokens({ naturalKey: "", status: "todo", title: fields.title ?? "" });
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
     }
     const current = toWorkItem(raw);
+    // The key was matched on the search result. The item read here is the one
+    // that would be written, so it must carry that key too.
+    if (current.naturalKey !== input.naturalKey) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `work item ${input.id} no longer carries the natural key "${input.naturalKey}"; nothing was changed`,
+      );
+    }
     const patch = fieldsPatch(raw, current, fields);
     if (Object.keys(patch).length === 0) return { item: current, updated: false };
     await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, patch);
@@ -975,16 +945,13 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
         `Plane write of ${current.naturalKey} reported success but the item could not be read back`,
       );
     }
-    if ("description_html" in patch) assertMetaBlockPersisted(readDescription(back), current.naturalKey);
     const landed = toWorkItem(back);
-    // The dates, the dependencies, the status and the key must read back as they
-    // should now be. Title and body are not compared: Plane may normalize text.
+    // The dates and the key must read back as they should now be. The title is
+    // not compared: Plane may normalize text.
     const lost: string[] = [];
     if (landed.naturalKey !== current.naturalKey) lost.push("naturalKey");
-    if ("description_html" in patch && landed.status !== current.status) lost.push("status");
     if ("start_date" in patch && (landed.startDate ?? null) !== patch.start_date) lost.push("startDate");
     if ("target_date" in patch && (landed.dueDate ?? null) !== patch.target_date) lost.push("dueDate");
-    if (fields.dependsOn !== undefined && !sameSet(fields.dependsOn, landed.dependsOn ?? [])) lost.push("dependsOn");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",

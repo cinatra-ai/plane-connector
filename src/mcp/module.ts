@@ -187,7 +187,7 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
     {
       title: "plane_work_item_update",
       description:
-        "Change the work item with this `naturalKey` in the configured Plane project. Only the fields given are changed, out of `title`, `body`, `startDate`, `dueDate` and `dependsOn` (the whole new list of natural keys). Status, assignees and comments are not changed, and a date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, and a due date before the start date. Dependencies are kept in the connector's block in the item's description, not as Plane relations.",
+        "Change the work item with this `naturalKey` in the configured Plane project. Only the fields given are changed, out of `title`, `startDate` and `dueDate`. The description (text, status, dependencies), assignees and comments are not changed; text and dependencies are changed in Plane itself. A date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, and a due date before the start date.",
       annotations: {
         title: "Update a Plane work item",
         readOnlyHint: false,

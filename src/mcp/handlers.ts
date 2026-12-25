@@ -205,15 +205,14 @@ export const WorkItemCreateToolSchema = WorkItemCreateSchema.partial()
   .loose();
 
 /** The fields of an update. A field that is left out is not changed. There is
- *  no status, assignee or comment field, and the object is strict. */
+ *  no body, dependency, status, assignee or comment field, and the object is
+ *  strict. */
 export const WorkItemUpdateSchema = z
   .object({
     naturalKey: NaturalKey,
     title: z.string().min(1).max(500).optional(),
-    body: z.string().max(20000).optional(),
     startDate: CalendarDate.optional(),
     dueDate: CalendarDate.optional(),
-    dependsOn: z.array(NaturalKey).max(200).optional(),
   })
   .strict();
 
@@ -459,9 +458,9 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
 }
 
 /** Change the named fields of the item with this natural key (cinatra#6285):
- *  title, body, start date, due date, dependencies. Status, assignees and
- *  comments are not changed. Fields that already hold the given values are not
- *  written again (`updated: false` when none differs). */
+ *  title, start date, due date. The description (body, status, dependencies),
+ *  assignees and comments are not changed. Fields that already hold the given
+ *  values are not written again (`updated: false` when none differs). */
 export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseObjectInput(WorkItemUpdateSchema, "update", raw);
   if ("refused" in parsed) return parsed.refused;
@@ -469,7 +468,7 @@ export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToo
   if (Object.values(fields).every((value) => value === undefined)) {
     return toolRefusal(
       "validation",
-      "name at least one field to change: title, body, startDate, dueDate or dependsOn",
+      "name at least one field to change: title, startDate or dueDate",
     );
   }
   return storeCall(() =>
@@ -477,7 +476,7 @@ export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToo
       oneAtATimePerKey(keySlot(config, naturalKey), async () => {
         const found = await exactItemForKey(naturalKey);
         if ("refused" in found) return found.refused;
-        const result = await planeWorkStore.updateWorkItemFields({ id: found.item.id, fields });
+        const result = await planeWorkStore.updateWorkItemFields({ id: found.item.id, naturalKey, fields });
         return toolOk({ updated: result.updated, item: result.item });
       }),
     ),
