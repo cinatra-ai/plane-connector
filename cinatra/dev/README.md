@@ -10,11 +10,11 @@ At a development start Cinatra signs in with the same login, so the connector sh
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PLANE_DEV_HTTP_PORT` | `3400` | Port of Plane on this machine |
-| `PLANE_DEV_MCP_PORT` | `3450` | Port of the MCP bridge on this machine |
-| `PLANE_DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT` | `3400` | Port of Plane on this machine |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_MCP_PORT` | `3450` | Port of the MCP bridge on this machine |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name |
 | `PLANE_TAG` | the pinned release | Another Plane release |
 
 The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
 
-Cinatra's development setup finds Plane by the container name `cinatra-plane-proxy-1` and the ports 3400 and 3450. With another prefix or port, enter the connection on the setup page. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.
+Cinatra's development setup follows the container prefix and both ports in the table. Set the same variables for the application and Docker Compose. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.

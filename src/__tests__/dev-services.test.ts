@@ -24,7 +24,7 @@ type Service = {
 };
 
 const root = join(__dirname, "../..");
-const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { cinatra: { devServices?: string } };
+const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { cinatra: { devServices?: string; envOverrides: Record<string, string> } };
 
 /** With merge keys (`<<`) resolved, as Compose reads the file. */
 const readCompose = (text: string) => parse(text, { merge: true }) as { include?: unknown; services: Record<string, Service> };
@@ -57,6 +57,23 @@ describe("cinatra/dev/services/compose.yml", () => {
     expect(manifest.cinatra.devServices).toBe("./cinatra/dev/services/compose.yml");
   });
 
+  it("uses the manifest's development overrides for the container prefix and ports", () => {
+    const source = readFileSync(join(root, "cinatra/dev/services/compose.yml"), "utf8");
+    const variables = source.matchAll(/\$\{(\w+):-/g);
+    const names = new Set(Array.from(variables, (m) => m[1]).filter((key) =>
+      /^(?:CINATRA_EXT_|.*_DEV_(?:CONTAINER_PREFIX|HTTP_PORT|MCP_PORT)$)/.test(key),
+    ));
+    const declared = Object.entries(manifest.cinatra.envOverrides).filter(([, target]) =>
+      String(target).startsWith("settings:dev"),
+    );
+    expect(names).toEqual(new Set(declared.map(([key]) => key)));
+    expect(Object.fromEntries(declared)).toEqual({
+      "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX": "settings:devContainerPrefix",
+      "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT": "settings:devHttpPort",
+      "CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_MCP_PORT": "settings:devMcpPort",
+    });
+  });
+
   it("gives the proxy the container name and the port the development hook looks for", () => {
     const proxy = services["plane-proxy"];
     expect(byDefault(proxy.image)).toMatch(/^makeplane\/plane-proxy:/);
@@ -67,7 +84,7 @@ describe("cinatra/dev/services/compose.yml", () => {
   it("tells the proxy the port it is published on: the development hook reads it there", () => {
     const proxy = services["plane-proxy"];
     const port = /^127\.0\.0\.1:(.+):80$/.exec(String(proxy.ports?.[0]))?.[1];
-    expect(port).toContain("PLANE_DEV_HTTP_PORT");
+    expect(port).toContain("CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT");
     expect(proxy.environment?.APP_DOMAIN).toBe(`localhost:${port}`);
   });
 

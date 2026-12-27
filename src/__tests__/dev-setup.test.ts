@@ -206,14 +206,24 @@ describe("autoConnectPlaneConfig (facet 1 — headless demo auto-connect, never-
 describe("runDevSetup (the connector's own development services)", () => {
   const ANOTHER = { instanceId: "i", baseUrl: "https://plane.example", workspaceSlug: "w", projectId: "p" };
 
-  /** Plane at the fixed address with its two projects; records the sign-ins and the saved config. */
-  async function start(opts: { running?: boolean; domain?: { code: number; out: string }; overrides?: Record<string, string>; saved?: typeof ANOTHER }) {
+  /** Plane at the configured address with its two projects; records the sign-ins and the saved config. */
+  async function start(opts: {
+    running?: boolean;
+    domain?: { code: number; out: string };
+    overrides?: Record<string, string>;
+    throws?: boolean;
+    saved?: typeof ANOTHER;
+  }) {
+    const resolveEnvOverrides = vi.fn((_packageName: string) => {
+      if (opts.throws) throw new Error("private host error");
+      return opts.overrides ?? {};
+    });
     const signIns: { url: string; email: string | null; password: string | null }[] = [];
     const bridge = mockMcpBridge(["create_work_item"]);
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     global.fetch = vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input);
-      if (url === LOCAL_PLANE.mcpUrl) return bridge(url, init);
+      if (new URL(url).pathname === "/mcp") return bridge(url, init);
       const route = new URL(url).pathname;
       if (url.startsWith(ANOTHER.baseUrl)) return json({}, 401);
       if (route === "/api/instances/") return json({ instance: { current_version: SUPPORTED_PLANE_VERSIONS[0] } });
@@ -234,7 +244,7 @@ describe("runDevSetup (the connector's own development services)", () => {
       loadInstanceConfig: async () =>
         opts.saved ? { ...opts.saved, encryptedPat: { ciphertext: "", iv: "" }, updatedAt: "" } : null,
       saveInstanceConfig: save,
-      resolveEnvOverrides: () => opts.overrides ?? {},
+      resolveEnvOverrides,
     });
     const { deps, upsertServer } = makeDeps();
     vi.mocked(deps.helpers.probeDockerContainer).mockReturnValue(opts.running ?? true);
@@ -243,13 +253,67 @@ describe("runDevSetup (the connector's own development services)", () => {
     const result = await runDevSetup({
       capabilities: {
         resolveProviders: (id: string) =>
-          id === "@cinatra-ai/host:external-mcp-registry" ? [{ packageName: "host", impl: deps.registry }] : [],
+          id === "@cinatra-ai/host:connector-config"
+            ? [{ packageName: "host", impl: { resolveEnvOverrides } }]
+            : id === "@cinatra-ai/host:external-mcp-registry" ? [{ packageName: "host", impl: deps.registry }] : [],
       },
       helpers: deps.helpers,
       log: deps.log,
     } as unknown as Parameters<typeof runDevSetup>[0]);
-    return { result, signIns, save, upsertServer };
+    expect(resolveEnvOverrides).toHaveBeenCalledWith("@cinatra-ai/plane-connector");
+    return { result, signIns, save, upsertServer, helpers: deps.helpers, log: deps.log };
   }
+
+  it("uses the Compose prefix and ports for the proxy, login, saved config and bridge", async () => {
+    const { result, signIns, save, upsertServer, helpers, log } = await start({
+      overrides: { devContainerPrefix: "alternate", devHttpPort: "9180", devMcpPort: "9190" },
+      domain: { code: 0, out: "localhost:9180" },
+    });
+    const baseUrl = "http://localhost:9180";
+    const serverUrl = "http://localhost:9190/mcp";
+    expect(result).toMatchObject({ status: "created", siteUrl: baseUrl });
+    expect(helpers.probeDockerContainer).toHaveBeenCalledWith("alternate-proxy-1");
+    expect(helpers.dockerExecCapture).toHaveBeenCalledWith("alternate-proxy-1", ["printenv", "APP_DOMAIN"]);
+    expect(helpers.probeHttpReachableWithRetry).toHaveBeenCalledWith(baseUrl + LOCAL_PLANE.healthPath);
+    expect(signIns.map(({ url }) => url)).toEqual([baseUrl + "/auth/sign-in/"]);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ baseUrl }));
+    expect(global.fetch).toHaveBeenCalledWith(serverUrl, expect.anything());
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl }));
+    const calls = [helpers.probeDockerContainer, helpers.dockerExecCapture, helpers.probeHttpReachableWithRetry,
+      global.fetch, save, upsertServer, log].map((fn) => JSON.stringify(vi.mocked(fn).mock.calls)).join("\n");
+    expect(calls).not.toContain(LOCAL_PLANE.containerName);
+    expect(calls).not.toContain(LOCAL_PLANE.serverUrl);
+    expect(calls).not.toContain(LOCAL_PLANE.mcpUrl);
+  });
+
+  it("withholds the login when APP_DOMAIN still advertises the default port", async () => {
+    const { signIns, save } = await start({ overrides: { devHttpPort: "9180" } });
+    expect(signIns).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each(["empty", "throwing"])("uses defaults when the resolver is %s", async (mode) => {
+    const { result, helpers, upsertServer, log } = await start({
+      throws: mode === "throwing",
+      overrides: { devContainerPrefix: "", devHttpPort: "", devMcpPort: "" },
+    });
+    expect(result).toMatchObject({ status: "created", siteUrl: LOCAL_PLANE.serverUrl });
+    expect(helpers.probeDockerContainer).toHaveBeenCalledWith(LOCAL_PLANE.containerName);
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: LOCAL_PLANE.mcpUrl }));
+    expect(vi.mocked(log).mock.calls.flat().join("\n")).not.toContain("private host error");
+  });
+
+  it.each([
+    ["devHttpPort", "DEV_HTTP_PORT", "65536"],
+    ["devMcpPort", "DEV_MCP_PORT", "1.5"],
+  ])("skips invalid %s before probing", async (key, suffix, value) => {
+    const { result, helpers } = await start({ overrides: { [key]: value } });
+    expect(result).toEqual({ status: "skipped", reason: `Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__${suffix}` });
+    expect(helpers.probeDockerContainer).not.toHaveBeenCalled();
+    expect(helpers.dockerExecCapture).not.toHaveBeenCalled();
+    expect(helpers.probeHttpReachableWithRetry).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
 
   it("connects by itself: signs in with the fixed login, saves the demo project, wires the bridge", async () => {
     const { result, signIns, save, upsertServer } = await start({});
@@ -298,7 +362,7 @@ describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
     process.env.PLANE_MCP_URL = "http://plane.process.test/mcp";
     global.fetch = mockMcpBridge(["list_projects"]);
     const { deps, upsertServer } = makeDeps();
-    const resolveEnvOverrides = vi.fn((_pkg: string) => ({ mcpUrl: "http://plane.override.test/mcp" }));
+    const resolveEnvOverrides = vi.fn((_pkg: string) => ({ mcpUrl: "http://plane.override.test/mcp", devMcpPort: "9190" }));
     const impls: Record<string, unknown> = {
       "@cinatra-ai/host:external-mcp-registry": deps.registry,
       "@cinatra-ai/host:connector-config": { resolveEnvOverrides },

@@ -144,7 +144,7 @@ describe("the entry's binding and manifest", () => {
     expect(resolveEnvOverrides).toHaveBeenCalledWith("@cinatra-ai/plane-connector");
   });
 
-  it("P9 the manifest declares the seven namespaced overrides", () => {
+  it("P9 the manifest declares the ten namespaced overrides", () => {
     const manifest = JSON.parse(
       readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"),
     );
@@ -156,6 +156,9 @@ describe("the entry's binding and manifest", () => {
       [`${NS}PLANE_WORKSPACE_SLUG`]: "settings:workspaceSlug",
       [`${NS}PLANE_PROJECT_ID`]: "settings:projectId",
       [`${NS}PLANE_MCP_URL`]: "settings:mcpUrl",
+      [`${NS}DEV_CONTAINER_PREFIX`]: "settings:devContainerPrefix",
+      [`${NS}DEV_HTTP_PORT`]: "settings:devHttpPort",
+      [`${NS}DEV_MCP_PORT`]: "settings:devMcpPort",
     });
     expect(manifest.cinatra.requestedHostPorts).toEqual(["capabilities"]);
   });
