@@ -96,10 +96,13 @@ export type PmWorkItemDraftLocal = Omit<PmWorkItemLocal, "id" | "version">;
 export type PmWorkItemPatchLocal = Partial<
   Omit<PmWorkItemLocal, "id" | "naturalKey" | "version">
 >;
-/** The fields `updateWorkItemFields` may change (cinatra#6285). A field that is
- *  left out is not changed. Status, assignees and the description (body, status
- *  and dependencies) are not among them. */
+/** The fields `updateWorkItemFields` may change (cinatra#6285, cinatra#7957). A
+ *  field that is left out is not changed. The only status is `todo`, which opens
+ *  a closed item again. Assignees and dependencies are not among them. */
 export type PmWorkItemFieldsLocal = {
+  title?: string;
+  body?: string;
+  status?: "todo";
   startDate?: string;
   dueDate?: string;
 };
@@ -299,7 +302,7 @@ function stripTitleMarker(name: string, naturalKey: string): string {
 /** Reject caller input (title/body) that contains a connector-reserved token —
  *  otherwise a body carrying `[cinatra-work-store]` could be parsed as
  *  authoritative metadata, or corrupt the body strip. Fail-closed, pre-write. */
-function assertNoReservedTokens(draft: PmWorkItemDraftLocal): void {
+function assertNoReservedTokens(draft: { title?: string; body?: string | null }): void {
   const fields: Array<[string, string]> = [
     ["title", draft.title ?? ""],
     ["body", draft.body ?? ""],
@@ -762,11 +765,34 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
+/** Text as it is compared after Plane stored it: runs of white space are one. */
+const collapsed = (text: string | null | undefined): string => (text ?? "").replace(/\s+/g, " ").trim();
+
+/** The stored `description_html` with only the `status:` value inside the LAST
+ *  metadata block replaced, so the rich text a person wrote is kept. An item
+ *  whose stored HTML holds no such block is refused (conflict). */
+function htmlWithStatus(raw: PlaneWorkItem, status: PmWorkItemStatusLocal): string {
+  const html = raw.description_html ?? "";
+  const open = html.lastIndexOf(META_OPEN);
+  const close = open === -1 ? -1 : html.indexOf(META_CLOSE, open);
+  const block = open === -1 || close === -1 ? "" : html.slice(open, close);
+  const statusInBlock = /status:(?:\s|&nbsp;)*[a-z_]+/i;
+  if (!statusInBlock.test(block)) {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `work item ${raw.id} has no metadata block in its stored HTML whose status can be changed in place`,
+    );
+  }
+  return html.slice(0, open) + block.replace(statusInBlock, `status: ${status}`) + html.slice(close);
+}
+
 /** The write body that changes `raw` to the named fields, holding only the
- *  Plane fields whose value differs. It never holds `description_html`, where
- *  the body, status and dependencies are kept and where a person may have
- *  written by hand, nor `assignees`. Refuses, before any write, a date that is
- *  not a calendar date and a due date that would be before the start date. */
+ *  Plane fields whose value differs. It never holds `assignees`. It holds
+ *  `description_html`, where the body, status and dependencies are kept and
+ *  where a person may have written by hand, only for a new body (the text is
+ *  replaced, status and dependencies are written back) or for a new status (only
+ *  the status changes). Refuses, before any write, a date that is not a calendar
+ *  date and a due date that would be before the start date. */
 function fieldsPatch(
   raw: PlaneWorkItem,
   current: PmWorkItemLocal,
@@ -786,6 +812,23 @@ function fieldsPatch(
   if (fields.startDate !== undefined && start !== (raw.start_date ?? null)) body.start_date = start;
   // NEVER due_date — only target_date (smoke-proven the due_date field is dropped).
   if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
+  if (fields.title !== undefined && fields.title !== current.title) {
+    body.name = composeTitle(fields.title, current.naturalKey);
+  }
+  const status = fields.status ?? current.status;
+  if (fields.body !== undefined && collapsed(fields.body) !== collapsed(current.body)) {
+    // The block is written back with the text, so its status must be readable:
+    // a default would overwrite the stored one.
+    if (parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "") === null) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `work item ${raw.id} has no metadata block with a status that can be read; nothing was changed`,
+      );
+    }
+    body.description_html = textToHtml(composeDescription(fields.body, status, current.dependsOn ?? []));
+  } else if (status !== current.status) {
+    body.description_html = htmlWithStatus(raw, status);
+  }
   return body;
 }
 
@@ -913,10 +956,11 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
   },
 
   async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
-    // cinatra#6285: change ONLY the named dates. Unlike updateWorkItem, which
-    // rewrites the whole item, the PATCH holds only the dates whose value
+    // cinatra#6285: change ONLY the named fields. Unlike updateWorkItem, which
+    // rewrites the whole item, the PATCH holds only the fields whose value
     // differs, so a repeated call writes nothing.
     const { fields } = input;
+    assertNoReservedTokens(fields);
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
@@ -942,17 +986,21 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       );
     }
     const landed = toWorkItem(back);
-    // The whole expected state must read back: a named date with its new value,
-    // a date that was not named with the value read before the write, and the
-    // key. A date the PATCH left out can be lost as well as one it carried.
+    // The whole expected state must read back: a named field with its new value,
+    // a field that was not named with the value read before the write, and the
+    // key. A field the PATCH left out can be lost as well as one it carried.
     const expected = {
       naturalKey: current.naturalKey,
       startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
       dueDate: fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : (current.dueDate ?? null),
+      title: fields.title ?? current.title,
+      status: fields.status ?? current.status,
     };
-    const lost = (["naturalKey", "startDate", "dueDate"] as const).filter(
+    const lost: string[] = (["naturalKey", "startDate", "dueDate", "title", "status"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
+    if (collapsed(landed.body) !== collapsed(fields.body ?? current.body)) lost.push("body");
+    if (!sameSet(landed.dependsOn ?? [], current.dependsOn ?? [])) lost.push("dependsOn");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",
@@ -988,19 +1036,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
         `version conflict for work item ${input.id}: expected "${input.expectedVersion}", live "${current.version}"`,
       );
     }
-    const html = raw.description_html ?? "";
-    const open = html.lastIndexOf(META_OPEN);
-    const close = open === -1 ? -1 : html.indexOf(META_CLOSE, open);
-    const block = open === -1 || close === -1 ? "" : html.slice(open, close);
-    const statusInBlock = /status:(?:\s|&nbsp;)*[a-z_]+/i;
-    if (!statusInBlock.test(block)) {
-      throw new PlaneWorkStoreError(
-        "conflict",
-        `work item ${input.id} has no metadata block in its stored HTML whose status can be changed in place`,
-      );
-    }
-    const nextHtml =
-      html.slice(0, open) + block.replace(statusInBlock, `status: ${input.status}`) + html.slice(close);
+    const nextHtml = htmlWithStatus(raw, input.status);
     await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, {
       description_html: nextHtml,
     });
