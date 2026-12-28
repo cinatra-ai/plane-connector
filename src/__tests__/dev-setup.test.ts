@@ -314,10 +314,14 @@ describe("runDevSetup (the connector's own development services)", () => {
 
   // Breaks if a port of the demo Plane stops a connection to a Plane that was given by address.
   it("an invalid HTTP port does not stop the connection to a declared Plane", async () => {
-    const given = { baseUrl: "http://plane.given.test", adminEmail: "a@given.test", adminPassword: "given" };
-    const { result, signIns } = await start({ overrides: { devHttpPort: "65536", ...given } });
-    expect(result.status).toBe("skipped");
-    expect(signIns).toEqual([{ url: given.baseUrl + "/auth/sign-in/", email: given.adminEmail, password: given.adminPassword }]);
+    const given = { baseUrl: "http://plane.given.test", workspaceSlug: "acme", projectId: "demo" };
+    const admin = { adminEmail: "a@given.test", adminPassword: "given" };
+    const { result, signIns, save, upsertServer, helpers } = await start({ overrides: { devHttpPort: "65536", ...given, ...admin } });
+    expect(result).toEqual({ status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT" });
+    expect(signIns).toEqual([{ url: given.baseUrl + "/auth/sign-in/", email: admin.adminEmail, password: admin.adminPassword }]);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining(given));
+    expect(upsertServer).not.toHaveBeenCalled();
+    expect(helpers.probeDockerContainer).not.toHaveBeenCalled();
   });
 
   // Breaks if the port of the bridge decides whether Plane itself is connected.
