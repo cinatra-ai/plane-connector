@@ -1724,7 +1724,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
   it("the stored rich text counts, not Plane's plain copy of it (cinatra#7957)", async () => {
     const item = storedItem();
     const html = String(item.description_html).replace("Do the build", "Do the</strong></p><p><strong>build");
-    const writes = statefulPlane([{ ...item, description_html: html, description_stripped: html.replace(/<[^>]+>/g, "") }]);
+    const writes = statefulPlane([{ ...item, description_html: html, description_stripped: html.split(/<[^>]*>/).join("") }]);
     expect((await update({ naturalKey: KEY, body: "Do the\nbuild" })).value.updated).toBe(false);
     expect(writes).toEqual([]);
   });
