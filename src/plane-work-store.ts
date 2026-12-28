@@ -59,6 +59,7 @@ import "server-only";
 // primitive (W2's project LEASE + dispatch LEDGER are the real lock; this store
 // is single-writer per project per tick under that lease).
 
+import { TRIGGER_MARKER_PREFIX } from "./plane-connector";
 import { planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
 
 const PROVIDER_ID = "plane";
@@ -278,10 +279,12 @@ const MARKER_PREFIX = "[cinatra-work:";
  *  description_stripped normalization — plain-text brackets, not markup). */
 const META_OPEN = "[cinatra-work-store]";
 const META_CLOSE = "[/cinatra-work-store]";
-/** Tokens the connector reserves for its own marker/metadata channels; a
- *  caller's title/body may not contain any of them (else they could inject or
- *  corrupt the authoritative metadata parse). Rejected before any write. */
-const RESERVED_TOKENS = [MARKER_PREFIX, META_OPEN, META_CLOSE];
+/** Every token the connector reserves for its own marker/metadata channels, the
+ *  trigger items' title marker included. A caller's title/body may not contain
+ *  any of them: they could inject or corrupt the authoritative metadata parse,
+ *  and an item with a trigger marker would be written over or deleted as a
+ *  trigger item. Rejected before any write. */
+const RESERVED_TOKENS = [MARKER_PREFIX, META_OPEN, META_CLOSE, TRIGGER_MARKER_PREFIX];
 
 function markerFor(naturalKey: string): string {
   return `${MARKER_PREFIX}${naturalKey}]`;
@@ -765,8 +768,16 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
-/** Text as it is compared after Plane stored it: runs of white space are one. */
-const collapsed = (text: string | null | undefined): string => (text ?? "").replace(/\s+/g, " ").trim();
+/** The text of an item as Plane holds it, with its line breaks and spaces. It is
+ *  read from the rich text, because a plain copy has lost the line breaks. */
+function storedText(raw: PlaneWorkItem): string {
+  const text = raw.description_html ? stripHtmlToText(raw.description_html) : readDescription(raw);
+  return stripMetaBlock(text).replace(/\u00a0/g, " ");
+}
+
+/** A given text as `storedText` reads it back once Plane holds it. */
+const textOnceStored = (text: string): string =>
+  stripHtmlToText(textToHtml(text)).replace(/\u00a0/g, " ");
 
 /** The stored `description_html` with only the `status:` value inside the LAST
  *  metadata block replaced, so the rich text a person wrote is kept. An item
@@ -816,7 +827,13 @@ function fieldsPatch(
     body.name = composeTitle(fields.title, current.naturalKey);
   }
   const status = fields.status ?? current.status;
-  if (fields.body !== undefined && collapsed(fields.body) !== collapsed(current.body)) {
+  if (status !== current.status && current.status !== "done" && current.status !== "cancelled") {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `work item ${raw.id} is not closed (its status is ${current.status}); status todo only opens a closed item again; nothing was changed`,
+    );
+  }
+  if (fields.body !== undefined && textOnceStored(fields.body) !== storedText(raw)) {
     // The block is written back with the text, so its status must be readable:
     // a default would overwrite the stored one.
     if (parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "") === null) {
@@ -959,7 +976,11 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // cinatra#6285: change ONLY the named fields. Unlike updateWorkItem, which
     // rewrites the whole item, the PATCH holds only the fields whose value
     // differs, so a repeated call writes nothing.
-    const { fields } = input;
+    // Line breaks are sent as Plane keeps them: one "\n" each.
+    const fields: PmWorkItemFieldsLocal =
+      input.fields.body === undefined
+        ? input.fields
+        : { ...input.fields, body: input.fields.body.replace(/\r\n?/g, "\n") };
     assertNoReservedTokens(fields);
     const raw = await getRawById(input.id);
     if (!raw) {
@@ -999,7 +1020,8 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     const lost: string[] = (["naturalKey", "startDate", "dueDate", "title", "status"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
-    if (collapsed(landed.body) !== collapsed(fields.body ?? current.body)) lost.push("body");
+    const wantedText = fields.body !== undefined ? textOnceStored(fields.body) : storedText(raw);
+    if (storedText(back) !== wantedText) lost.push("body");
     if (!sameSet(landed.dependsOn ?? [], current.dependsOn ?? [])) lost.push("dependsOn");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(

@@ -62,10 +62,11 @@ project; an unknown input field is refused:
   never changed. Only the fields given are changed, out of `title`, `body`,
   `status`, `startDate` and `dueDate`. `body` replaces the whole text of the
   item, also what a person wrote there. `status` can only be `todo`, which opens
-  a closed item again. Dependencies, assignees and comments are not changed. A
-  date cannot be removed. No field to change, a day that does not exist and a
-  due date before the start date are refused. A call whose values are already in
-  place writes nothing (`updated: false`).
+  a closed item again; an item in the backlog, in progress or blocked is
+  refused. Dependencies, assignees and comments are not changed. A date cannot
+  be removed. No field to change, a day that does not exist and a due date
+  before the start date are refused. A call whose values are already in place
+  writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
 - `plane_work_item_comment_add` — add a plain-text comment (not read as HTML)
