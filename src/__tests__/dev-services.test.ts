@@ -74,6 +74,21 @@ describe("cinatra/dev/services/compose.yml", () => {
     });
   });
 
+  // Breaks if one place keeps a fixed port or takes the variable of the other port.
+  it("takes the port of Plane and the port of the bridge from their own variable in every place", () => {
+    const http = "${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT:-3400}";
+    const mcp = "${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_MCP_PORT:-3450}";
+    expect(services["plane-proxy"].ports).toEqual([`127.0.0.1:${http}:80`]);
+    expect(services["plane-mcp"].ports).toEqual([`127.0.0.1:${mcp}:8211`]);
+    const addresses = Object.values(services).flatMap((s) =>
+      Object.entries(s.environment ?? {}).filter(([key]) => ["WEB_URL", "CORS_ALLOWED_ORIGINS", "APP_DOMAIN"].includes(key)),
+    );
+    expect(new Set(addresses.map(([key]) => key))).toEqual(new Set(["WEB_URL", "CORS_ALLOWED_ORIGINS", "APP_DOMAIN"]));
+    for (const [key, value] of addresses) {
+      expect(value, key).toBe(key === "APP_DOMAIN" ? `localhost:${http}` : `http://localhost:${http}`);
+    }
+  });
+
   it("gives the proxy the container name and the port the development hook looks for", () => {
     const proxy = services["plane-proxy"];
     expect(byDefault(proxy.image)).toMatch(/^makeplane\/plane-proxy:/);

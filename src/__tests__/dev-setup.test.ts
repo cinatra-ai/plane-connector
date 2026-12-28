@@ -303,16 +303,31 @@ describe("runDevSetup (the connector's own development services)", () => {
     expect(vi.mocked(log).mock.calls.flat().join("\n")).not.toContain("private host error");
   });
 
-  it.each([
-    ["devHttpPort", "DEV_HTTP_PORT", "65536"],
-    ["devMcpPort", "DEV_MCP_PORT", "1.5"],
-  ])("skips invalid %s before probing", async (key, suffix, value) => {
-    const { result, helpers } = await start({ overrides: { [key]: value } });
-    expect(result).toEqual({ status: "skipped", reason: `Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__${suffix}` });
+  it("an invalid HTTP port is skipped before probing", async () => {
+    const { result, helpers } = await start({ overrides: { devHttpPort: "65536" } });
+    expect(result).toEqual({ status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT" });
     expect(helpers.probeDockerContainer).not.toHaveBeenCalled();
     expect(helpers.dockerExecCapture).not.toHaveBeenCalled();
     expect(helpers.probeHttpReachableWithRetry).not.toHaveBeenCalled();
     expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  // Breaks if a port of the demo Plane stops a connection to a Plane that was given by address.
+  it("an invalid HTTP port does not stop the connection to a declared Plane", async () => {
+    const given = { baseUrl: "http://plane.given.test", adminEmail: "a@given.test", adminPassword: "given" };
+    const { result, signIns } = await start({ overrides: { devHttpPort: "65536", ...given } });
+    expect(result.status).toBe("skipped");
+    expect(signIns).toEqual([{ url: given.baseUrl + "/auth/sign-in/", email: given.adminEmail, password: given.adminPassword }]);
+  });
+
+  // Breaks if the port of the bridge decides whether Plane itself is connected.
+  it("an invalid MCP port skips only the bridge: Plane is connected", async () => {
+    const { result, signIns, save, upsertServer } = await start({ overrides: { devMcpPort: "1.5" } });
+    expect(result).toEqual({ status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_MCP_PORT" });
+    expect(signIns.map(({ url }) => url)).toEqual([LOCAL_PLANE.serverUrl + "/auth/sign-in/"]);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: LOCAL_PLANE.serverUrl }));
+    expect(upsertServer).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalledWith(expect.stringContaining("/mcp"), expect.anything());
   });
 
   it("connects by itself: signs in with the fixed login, saves the demo project, wires the bridge", async () => {
@@ -358,11 +373,12 @@ describe("runDevSetup (the connector's own development services)", () => {
 });
 
 describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
-  it("wires the row at the URL the host resolves and ignores the old process variable", async () => {
+  // The port is only the fallback for the address, so a broken one does not matter here.
+  it.each(["9190", "not-a-port"])("wires the row at the URL the host resolves and ignores the old process variable (port %s)", async (devMcpPort) => {
     process.env.PLANE_MCP_URL = "http://plane.process.test/mcp";
     global.fetch = mockMcpBridge(["list_projects"]);
     const { deps, upsertServer } = makeDeps();
-    const resolveEnvOverrides = vi.fn((_pkg: string) => ({ mcpUrl: "http://plane.override.test/mcp", devMcpPort: "9190" }));
+    const resolveEnvOverrides = vi.fn((_pkg: string) => ({ mcpUrl: "http://plane.override.test/mcp", devMcpPort }));
     const impls: Record<string, unknown> = {
       "@cinatra-ai/host:external-mcp-registry": deps.registry,
       "@cinatra-ai/host:connector-config": { resolveEnvOverrides },

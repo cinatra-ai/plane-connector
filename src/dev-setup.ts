@@ -447,23 +447,29 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
   try {
     const overrides = resolveDevOverrides(ctx);
     const { devContainerPrefix, devHttpPort, devMcpPort } = overrides;
-    if (devHttpPort && !validPort(devHttpPort)) {
-      return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT" };
-    }
-    if (devMcpPort && !validPort(devMcpPort)) {
-      return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_MCP_PORT" };
-    }
+    // A port that is no port number stops only what needs it (see below).
+    const badHttpPort = Boolean(devHttpPort) && !validPort(devHttpPort);
+    const badMcpPort = Boolean(devMcpPort) && !validPort(devMcpPort);
     const site: DevSite = {
       containerName: devContainerPrefix ? `${devContainerPrefix}-proxy-1` : LOCAL_PLANE.containerName,
-      serverUrl: devHttpPort ? `http://localhost:${devHttpPort}` : LOCAL_PLANE.serverUrl,
-      mcpUrl: devMcpPort ? `http://localhost:${devMcpPort}/mcp` : LOCAL_PLANE.mcpUrl,
+      serverUrl: devHttpPort && !badHttpPort ? `http://localhost:${devHttpPort}` : LOCAL_PLANE.serverUrl,
+      mcpUrl: devMcpPort && !badMcpPort ? `http://localhost:${devMcpPort}/mcp` : LOCAL_PLANE.mcpUrl,
     };
     // Facet 1 (owner ruling — AUTOMATIC connection): headlessly ensure a
     // persisted, validated connector config first, so the connector reports
     // "Connected" independently of whether an MCP bridge is present. Soft — never
     // affects the row-wiring status below.
-    const login = isOurPlane(ctx.helpers, site) ? { ...DEV_LOGIN, baseUrl: site.serverUrl } : undefined;
+    // Without a usable port our own Plane has no address, so its login is not offered;
+    // a Plane whose address was declared is still connected.
+    const login = !badHttpPort && isOurPlane(ctx.helpers, site) ? { ...DEV_LOGIN, baseUrl: site.serverUrl } : undefined;
     await autoConnectPlaneConfig(ctx.log, login);
+    if (badHttpPort) {
+      return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_HTTP_PORT" };
+    }
+    // The port of the bridge is only the fallback for its declared address.
+    if (badMcpPort && !overrides.mcpUrl?.trim()) {
+      return { status: "skipped", reason: "Invalid port for CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_MCP_PORT" };
+    }
 
     // Facet 2: wire the external_mcp_servers row when a real Plane MCP bridge
     // answers `tools/list` at the declared URL (exposes Plane tools to agents).
