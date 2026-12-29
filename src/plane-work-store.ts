@@ -212,7 +212,7 @@ function stripHtmlToText(html: string | null | undefined): string {
     text = text.replace(/<[^>]+>/g, "");
   }
   return text
-    .replace(/&nbsp;/gi, " ")
+    .replace(/&nbsp;/gi, "\u00a0")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     // Decode &amp; LAST — it is the exact inverse of textToHtml, which escapes `&`
@@ -222,8 +222,8 @@ function stripHtmlToText(html: string | null | undefined): string {
     // stripHtmlToText a faithful round-trip for `&`, `<`, `>` AND for entity-like
     // literal text a caller may have typed.
     .replace(/&amp;/gi, "&")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
+    // Empty lines and spaces inside stay as they are: a text that is read here and
+    // written again must not lose them. The write removes only those at both ends.
     .trim();
 }
 /** Recover the connector's plain-text description from the rich text, the form
@@ -771,6 +771,9 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
+/** A new title or text may not hold the marker of the trigger items either. */
+const TOKENS_NO_NEW_TEXT_HOLDS = [...RESERVED_TOKENS, TRIGGER_MARKER_PREFIX];
+
 /** The four lines of the metadata block at the very end of the text: what a person
  *  wrote below the block would be lost with a new text. Each is a paragraph as the
  *  connector writes it, or with attributes: Plane's own editor puts
@@ -855,10 +858,12 @@ function fieldsPatch(
   if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
   if (fields.title !== undefined && fields.title !== current.title) {
     // Only a title in the form the connector writes is written anew: in any other
-    // a person may have written something that the new title would delete.
+    // a person may have written something that the new title would delete. The
+    // marker of a trigger item stays too, or that item is no longer found.
     if (
+      current.title === "" ||
       raw.name !== composeTitle(current.title, current.naturalKey) ||
-      RESERVED_TOKENS.some((token) => current.title.includes(token))
+      TOKENS_NO_NEW_TEXT_HOLDS.some((token) => current.title.includes(token))
     ) {
       throw new PlaneWorkStoreError(
         "conflict",
@@ -1025,8 +1030,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       input.fields.body === undefined
         ? input.fields
         : { ...input.fields, body: input.fields.body.replace(/\r\n?/g, "\n") };
-    // A new title or text may not hold the marker of the trigger items either.
-    assertNoReservedTokens(fields, [...RESERVED_TOKENS, TRIGGER_MARKER_PREFIX]);
+    assertNoReservedTokens(fields, TOKENS_NO_NEW_TEXT_HOLDS);
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);

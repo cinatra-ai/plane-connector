@@ -1771,8 +1771,11 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     };
     const writes = statefulPlane(holding(), { stores: asPlaneKeeps });
     expect((await update({ naturalKey: KEY, body: from })).value.updated).toBe(false);
-    expect((await update({ naturalKey: KEY, body: to })).value.updated).toBe(true);
-    expect((await update({ naturalKey: KEY, body: to })).value.updated).toBe(false);
+    const { value } = await update({ naturalKey: KEY, body: to });
+    expect(value.updated).toBe(true);
+    // The text is read back exactly, so writing what was read changes nothing.
+    expect(value.item.body).toBe(to);
+    expect((await update({ naturalKey: KEY, body: value.item.body })).value).toMatchObject({ updated: false, item: { body: to } });
     expect(writes.map((w) => w.body)).toEqual([{ description_html: `${html}<p></p>${BLOCK}` }]);
 
     statefulPlane(holding(), { drop: "description_html" });
@@ -1975,6 +1978,9 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["a space at its end", `Build the thing ${MARKER} `],
     ["the marker twice", `Build the thing ${MARKER} ${MARKER}`],
     ["the marker of the status block", `Build [cinatra-work-store] ${MARKER}`],
+    ["the marker of a trigger item", `Build [cinatra:run-1] ${MARKER}`],
+    ["nothing but the marker", MARKER],
+    ["a space and the marker", ` ${MARKER}`],
   ])("a new title is refused on an item whose stored title has %s, with no write (cinatra#7957)", async (_what, name) => {
     const writes = statefulPlane([storedItem({ name })]);
     for (const fields of [{ title: "New" }, { title: "New", body: "New", dueDate: "2026-07-20" }]) {
