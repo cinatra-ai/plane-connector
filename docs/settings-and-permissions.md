@@ -34,6 +34,23 @@ You mint the API token in Plane under **Profile → API Tokens**. It is a
 minted it, so use an account that is a member of the target workspace and
 project.
 
+## Connect without the setup page
+
+On a first run, Cinatra can connect the connector by itself from these values of
+its environment:
+
+| Variable | What it is | Required |
+|----------|------------|----------|
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_URL` | The address of the Plane instance | yes |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_ADMIN_EMAIL` | The email address of a Plane administrator | yes |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_ADMIN_PASSWORD` | The password of that administrator | yes |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_WORKSPACE_NAME` | The name of the workspace | no |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_WORKSPACE_SLUG` | The workspace path segment in Plane | no |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_PROJECT_ID` | The target Plane project | no |
+
+The development setup reads the same names, and `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__PLANE_MCP_URL`
+for the optional Plane MCP bridge.
+
 ## Host compatibility
 
 The connector targets **self-hosted Plane CE** (the community stack) and is
