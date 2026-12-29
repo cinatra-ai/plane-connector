@@ -229,10 +229,11 @@ function stripHtmlToText(html: string | null | undefined): string {
 /** Recover the connector's plain-text description from the rich text, the form
  *  that keeps the line breaks. The plain copy some Plane builds still emit
  *  (`description_stripped` / `description`) may have lost them, so that the
- *  metadata block reads "status: donedeps:"; it is used only when the item
- *  carries no rich text. */
+ *  metadata block reads "status: donedeps:"; it is used only when the rich
+ *  text of the item holds no words. */
 function readDescription(raw: PlaneWorkItem): string {
-  if (raw.description_html?.trim()) return stripHtmlToText(raw.description_html);
+  const rich = stripHtmlToText(raw.description_html);
+  if (rich) return rich;
   return (
     [raw.description_stripped, raw.description].find(
       (v): v is string => typeof v === "string" && v.trim().length > 0,
@@ -769,20 +770,31 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
-/** The four lines of the metadata block at the very end of the text, only the end of
- *  one <div> around the whole may follow: what a person wrote below the block would
- *  be lost with a new text. Each is a paragraph as the connector writes
- *  it, or with attributes: Plane's own editor puts class="editor-paragraph-block"
- *  on every paragraph. */
+/** The four lines of the metadata block at the very end of the text: what a person
+ *  wrote below the block would be lost with a new text. Each is a paragraph as the
+ *  connector writes it, or with attributes: Plane's own editor puts
+ *  class="editor-paragraph-block" on every paragraph. */
 const WRITTEN_BLOCK =
-  /<p(?:\s[^<>]*)?>\[cinatra-work-store\]<\/p><p(?:\s[^<>]*)?>status: ([a-z_]+)<\/p><p(?:\s[^<>]*)?>deps: ([^<>]*)<\/p><p(?:\s[^<>]*)?>\[\/cinatra-work-store\]<\/p>(?=(?:<\/div>)?$)/;
+  /<p(?:\s[^<>]*)?>\[cinatra-work-store\]<\/p><p(?:\s[^<>]*)?>status: ([a-z_]+)<\/p><p(?:\s[^<>]*)?>deps: ([^<>]*)<\/p><p(?:\s[^<>]*)?>\[\/cinatra-work-store\]<\/p>$/;
+
+/** The text inside the one <div> that stands around the whole, else the text itself:
+ *  in `<div>a</div><div>b</div>` the first and the last tag are no pair. */
+function insideWholeDiv(html: string): string {
+  const inner = /^<div>([\s\S]*)<\/div>$/.exec(html)?.[1];
+  if (inner === undefined) return html;
+  let open = 0;
+  for (const [tag] of inner.matchAll(/<\/?div(?=[\s>])[^<>]*>/gi)) {
+    open += tag.startsWith("</") ? -1 : 1;
+    if (open < 0) return html;
+  }
+  return open === 0 ? inner : html;
+}
 
 /** Stored HTML in the form the connector writes. Taken off is only what Plane
  *  adds: the attributes of paragraphs, one <div> around the whole, and `&nbsp;`
  *  for a no-break space. */
 function asWritten(html: string | null | undefined): string {
-  return (html ?? "")
-    .replace(/^<div>([\s\S]*)<\/div>$/, "$1")
+  return insideWholeDiv(html ?? "")
     .replace(/<p\s[^<>]*>/g, "<p>")
     .replace(/&nbsp;/g, "\u00a0");
 }
@@ -799,15 +811,17 @@ function readWrittenBlock(
   raw: PlaneWorkItem,
 ): { start: number; end: number; status: PmWorkItemStatusLocal; dependsOn: string[] } | null {
   const html = raw.description_html ?? "";
+  const whole = insideWholeDiv(html);
   const once = (token: string) => [html, readDescription(raw)].every((text) => text.split(token).length === 2);
-  const found = once(META_OPEN) && once(META_CLOSE) ? WRITTEN_BLOCK.exec(html) : null;
+  const found = once(META_OPEN) && once(META_CLOSE) ? WRITTEN_BLOCK.exec(whole) : null;
   if (!found) return null;
   const status = parseMetaStatus(`${META_STATUS_LABEL} ${found[1]}`);
   const deps = found[2].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
   const dependsOn = parseMetaDeps(`${META_DEPS_LABEL} ${deps}`);
   if (status === null) return null;
   if (textToHtml(composeMetaBlock(status, dependsOn)) !== found[0].replace(/<p\s[^<>]*>/g, "<p>")) return null;
-  return { start: found.index, end: found.index + found[0].length, status, dependsOn };
+  const start = found.index + (whole === html ? 0 : "<div>".length);
+  return { start, end: start + found[0].length, status, dependsOn };
 }
 
 /** The write body that changes `raw` to the named fields, holding only the
@@ -838,7 +852,10 @@ function fieldsPatch(
   // NEVER due_date — only target_date (smoke-proven the due_date field is dropped).
   if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
   if (fields.title !== undefined && fields.title !== current.title) {
-    body.name = composeTitle(fields.title, current.naturalKey);
+    // Only the part before the marker is the title: what a person wrote behind it stays.
+    const name = raw.name ?? "";
+    const behind = name.split(markerFor(current.naturalKey)).at(-1) ?? "";
+    body.name = `${composeTitle(fields.title, current.naturalKey)}${behind}`;
   }
   if (fields.body === undefined && fields.status === undefined) return body;
   const html = raw.description_html ?? "";
@@ -1027,20 +1044,21 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // The whole expected state must read back: a named field with its new value,
     // a field that was not named with the value read before the write, and the
     // key. A field the PATCH left out can be lost as well as one it carried. The
+    // title is compared as stored, with what stands behind the marker. The
     // description is compared with the one sent, or else with the one read before;
-    // without rich text, the plain description is.
+    // when the rich text holds no words, the plain description is compared too.
     const expected = {
       naturalKey: current.naturalKey,
       startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
       dueDate: fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : (current.dueDate ?? null),
-      title: fields.title ?? current.title,
     };
-    const lost: string[] = (["naturalKey", "startDate", "dueDate", "title"] as const).filter(
+    const lost: string[] = (["naturalKey", "startDate", "dueDate"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
+    if (back.name !== (patch.name ?? raw.name)) lost.push("title");
     if (
       asWritten(back.description_html) !== asWritten((patch.description_html as string | undefined) ?? raw.description_html) ||
-      (!back.description_html?.trim() && readDescription(back) !== readDescription(raw))
+      (!stripHtmlToText(back.description_html) && readDescription(back) !== readDescription(raw))
     ) {
       lost.push("description");
     }

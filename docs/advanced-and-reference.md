@@ -60,7 +60,8 @@ project; an unknown input field is refused:
 - `plane_work_item_update` — changes the work item that carries the given
   natural key. An item without that key, such as one a person made in Plane, is
   never changed. Only the fields given are changed, out of `title`, `body`,
-  `status`, `startDate` and `dueDate`. `body` replaces the whole text of the
+  `status`, `startDate` and `dueDate`. `title` is the part before the marker in
+  the title; what stands behind the marker stays. `body` replaces the whole text of the
   item, also what a person wrote there. Every line break and space in it counts;
   only white space at its start and end is removed. `status` can only be `todo`,
   which opens a closed item again; an item in the backlog, in progress or
