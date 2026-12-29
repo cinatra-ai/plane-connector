@@ -199,8 +199,11 @@ type PlaneWorkItem = {
 // Deterministic + total.
 function stripHtmlToText(html: string | null | undefined): string {
   if (!html) return "";
-  // Block-level tags -> a newline (so paragraph structure survives the strip).
-  let text = html.replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?\s*>/gi, "\n");
+  // Block-level tags -> a newline (so paragraph structure survives the strip). A
+  // break can carry attributes, for example the class an editor puts on it. A code
+  // block is a <pre> without a paragraph in or around it; a quote and a table cell
+  // hold paragraphs, so their own end adds no line.
+  let text = html.replace(/<\s*(?:br(?:[\s/][^<>]*)?|\/(?:p|div|li|h[1-6]|pre)\s*\/?\s*)>/gi, "\n");
   // Remove every remaining tag, repeating to a FIXPOINT. A single pass can be
   // defeated by a nested/overlapping fragment (e.g. "<a<b>>") that re-forms a
   // "<...>" after one removal; looping until the string stops changing removes

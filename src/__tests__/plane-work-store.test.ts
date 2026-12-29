@@ -1706,13 +1706,17 @@ describe("plane_work_item_update (cinatra#6285)", () => {
 
   // Breaks if line breaks or spaces are folded before the texts are compared.
   it("a text that differs only in a line break or in spaces is written, and must be read back (cinatra#7957)", async () => {
+    // Without formatting: only the spaces or the line break can need the write.
+    const plain = () => [storedItem({ description_html: `<p>Do the build</p><p></p>${BLOCK}` })];
+    statefulPlane(plain());
+    expect((await update({ naturalKey: KEY, body: "Do the build" })).value.updated).toBe(false);
     for (const body of ["Do the\nbuild", "Do the\n\nbuild", "Do  the build"]) {
-      const writes = statefulPlane([storedItem()]);
+      const writes = statefulPlane(plain());
       const first = await update({ naturalKey: KEY, body });
       expect(first.value).toMatchObject({ updated: true, item: { body } });
       expect((await update({ naturalKey: KEY, body })).value.updated).toBe(false);
       expect(writes).toHaveLength(1);
-      statefulPlane([storedItem()], { drop: "description_html" });
+      statefulPlane(plain(), { drop: "description_html" });
       expect((await update({ naturalKey: KEY, body })).value.error.code).toBe("write_verification");
     }
     // A text with the line breaks of Windows is the same text.
@@ -1796,6 +1800,49 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       code: "write_verification",
       message: "Plane does not hold work item wi-9 as it should after the change: description",
     });
+  });
+
+  // Breaks if the words on both sides of a break run together when a text is read.
+  it.each(["<br>", "<br/>", "<br />", '<br class="break">', '<br class="break"/>', '<br\nclass="break" data-x="1" />', "<BR CLASS='break'>"])(
+    "a line break written as %j is read as one, and stays when the text is written back (cinatra#7957)",
+    async (tag) => {
+      const writes = statefulPlane([
+        storedItem({ description_html: `<p>a${tag}b</p><p></p>${BLOCK}`, description_stripped: "a\nb [cinatra-work-store]" }),
+      ]);
+      const read = (await update({ naturalKey: KEY, dueDate: "2026-07-20" })).value.item.body;
+      expect(read).toBe("a\nb");
+      expect((await update({ naturalKey: KEY, body: read })).value.item.body).toBe("a\nb");
+      expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }, { description_html: `<p>a</p><p>b</p><p></p>${BLOCK}` }]);
+    },
+  );
+
+  // Plane's editor puts no paragraph in or around a code block, and a paragraph
+  // into each quote and each table cell.
+  it.each([
+    ["a code block before a paragraph", '<pre class=""><code>make build</code></pre><p class="editor-paragraph-block">then ring Ann</p>', "make build\nthen ring Ann"],
+    ["two code blocks", "<pre><code>one</code></pre><pre><code>two\n  three</code></pre>", "one\ntwo\n  three"],
+    ["a heading and a quote", "<h2>Plan</h2><blockquote><p>ring Ann</p></blockquote><p>now</p>", "Plan\nring Ann\nnow"],
+    ["a table", "<table><tbody><tr><td><p>a</p></td><td><p>b</p></td></tr></tbody></table><p>c</p>", "a\nb\nc"],
+  ])("the words of %s do not run together, and stay when the text is written back (cinatra#7957)", async (_what, held, text) => {
+    const writes = statefulPlane([
+      storedItem({ description_html: `${held}<p></p>${BLOCK}`, description_stripped: `${text} [cinatra-work-store]` }),
+    ]);
+    const read = (await update({ naturalKey: KEY, dueDate: "2026-07-20" })).value.item.body;
+    expect(read).toBe(text);
+    expect((await update({ naturalKey: KEY, body: read })).value.item.body).toBe(text);
+    expect(writes[1].body).toEqual({ description_html: `${text.split("\n").map((line) => `<p>${line}</p>`).join("")}<p></p>${BLOCK}` });
+  });
+
+  // Breaks if the same title is written again, or refused for the words behind it.
+  it.each(["", " urgent"])("the title that is there already is no change, with %j behind the marker (cinatra#7957)", async (behind) => {
+    const writes = statefulPlane([storedItem({ name: `Build the thing [cinatra-work:proj1/build]${behind}` })]);
+    expect((await update({ naturalKey: KEY, title: "Build the thing" })).value).toMatchObject({ updated: false, item: { title: "Build the thing" } });
+    expect(writes).toEqual([]);
+  });
+
+  it("a tag whose name only begins like a break is none (cinatra#7957)", async () => {
+    statefulPlane([storedItem({ description_html: `<p>a<brand>b</brand></p><p></p>${BLOCK}` })]);
+    expect((await update({ naturalKey: KEY, dueDate: "2026-07-20" })).value.item.body).toBe("ab");
   });
 
   // Breaks if a formatted text counts as the plain text with the same words: a

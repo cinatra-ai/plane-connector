@@ -64,15 +64,18 @@ project; an unknown input field is refused:
   written, when the stored title is not in the form this connector writes, for
   example because a person added words behind the marker; the text and the dates
   can still be changed. `body` replaces the whole text of the item, also what a
-  person wrote there. Every line break and space in it counts;
-  only white space at its start and end is removed. `status` can only be `todo`,
+  person wrote there. Every line break and space in it counts
+  (a Windows line break is stored as a plain one); only white space at its start
+  and end is removed. `status` can only be `todo`,
   which opens a closed item again; an item in the backlog, in progress or
   blocked is refused. A new `body` or `status` is refused, and nothing is
   written, when the status block at the end of the text is missing, was changed
   by hand or has a second marker beside it; the title and the dates can still be
   changed. Dependencies, assignees and comments are not changed. A date cannot
-  be removed. No field to change, a day that does not exist and a due date
-  before the start date are refused. A call whose values are already in
+  be removed. A `title` or `body` that holds one of the markers this connector
+  uses itself, that of the trigger items included, is refused. No field to
+  change, a day that does not exist and a due date before the start date are
+  refused. A call whose values are already in
   place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
