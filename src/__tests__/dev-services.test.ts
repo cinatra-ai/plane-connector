@@ -24,7 +24,7 @@ type Service = {
 };
 
 const root = join(__dirname, "../..");
-const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { cinatra: { devServices?: string } };
+const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { cinatra: { devServices?: string; envOverrides: Record<string, string> } };
 
 /** With merge keys (`<<`) resolved, as Compose reads the file. */
 const readCompose = (text: string) => parse(text, { merge: true }) as { include?: unknown; services: Record<string, Service> };
@@ -55,6 +55,40 @@ const published = (file: { services: Record<string, Service> }) =>
 describe("cinatra/dev/services/compose.yml", () => {
   it("is the file the manifest declares, so Cinatra's demo setup starts it", () => {
     expect(manifest.cinatra.devServices).toBe("./cinatra/dev/services/compose.yml");
+  });
+
+  // One rule for every place: a fixed name, a fixed port or another variable in one of them fails.
+  it("takes every container name and every port on this machine from its variable", () => {
+    const [prefixVariable] =
+      Object.entries(manifest.cinatra.envOverrides).find(([, target]) => target === "settings:devContainerPrefix") ?? [];
+    const named = (service: string) => ({ container_name: `\${${prefixVariable}:-cinatra-plane}-${service}-1` });
+    const http = "${PLANE_DEV_HTTP_PORT:-3400}";
+    const mcp = "${PLANE_DEV_MCP_PORT:-3450}";
+    const web = { WEB_URL: `http://localhost:${http}`, CORS_ALLOWED_ORIGINS: `http://localhost:${http}` };
+    const expected: Record<string, Record<string, unknown>> = {
+      "plane-db": named("db"),
+      "plane-redis": named("redis"),
+      "plane-mq": named("mq"),
+      "plane-minio": named("minio"),
+      "plane-migrator": { ...named("migrator"), ...web },
+      "plane-api": { ...named("api"), ...web },
+      "plane-worker": { ...named("worker"), ...web },
+      "plane-beat-worker": { ...named("beat"), ...web },
+      "plane-live": named("live"),
+      "plane-web": named("web"),
+      "plane-space": named("space"),
+      "plane-admin": named("admin"),
+      "plane-proxy": { ...named("proxy"), ports: [`${http}:80`], APP_DOMAIN: `localhost:${http}` },
+      "plane-bootstrap": named("bootstrap"),
+      "plane-mcp": { ...named("mcp"), ports: [`${mcp}:8211`], PUBLISHED_PORT: mcp },
+    };
+    // The names, the ports without the interface (a test below holds that), and every environment value with a port of this machine.
+    const found = Object.fromEntries(Object.entries(services).map(([name, s]) => [name, {
+      container_name: s.container_name,
+      ...(s.ports ? { ports: s.ports.map((p) => String(p).replace(/^[^:]*:/, "")) } : {}),
+      ...Object.fromEntries(Object.entries(s.environment ?? {}).filter(([, value]) => /localhost:|_DEV_|\b34[05]0\b/.test(String(value)))),
+    }]));
+    expect(found).toEqual(expected);
   });
 
   it("gives the proxy the container name and the port the development hook looks for", () => {

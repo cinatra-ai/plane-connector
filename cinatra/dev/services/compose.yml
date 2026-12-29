@@ -17,16 +17,15 @@
 # a fixed release, never to a moving tag. PLANE_TAG selects another release; it
 # replaces the whole `tag@digest`.
 #
-# The connector's development hook (src/dev-setup.ts) looks for the container
-# `cinatra-plane-proxy-1` and for the ports 3400 and 3450, and signs in with the
-# login of `plane-bootstrap`. With another container prefix or port the services
-# run, and you enter the connection on the setup page.
+# The connector's development hook (src/dev-setup.ts) finds the containers of the
+# proxy and the bridge by the same prefix variable, reads the published port in
+# each, and signs in with the login of `plane-bootstrap`.
 name: cinatra-plane-dev
 
 services:
   plane-db:
     image: postgres:15.7-alpine
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-db-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-db-1
     command: postgres -c 'max_connections=1000'
     environment:
       POSTGRES_USER: plane
@@ -44,7 +43,7 @@ services:
 
   plane-redis:
     image: valkey/valkey:7.2.11-alpine
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-redis-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-redis-1
     volumes:
       - plane-redisdata:/data
     networks: ["plane"]
@@ -56,7 +55,7 @@ services:
 
   plane-mq:
     image: rabbitmq:3.13.6-management-alpine
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-mq-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-mq-1
     environment:
       RABBITMQ_DEFAULT_USER: plane
       RABBITMQ_DEFAULT_PASS: plane
@@ -76,7 +75,7 @@ services:
     # release, bound by digest (multi-arch, amd64 and arm64). At a change:
     # `docker buildx imagetools inspect pgsty/silo:<RELEASE.tag>`.
     image: pgsty/silo:RELEASE.2026-09-16T00-00-00Z@sha256:635197cb9f36d01bee221d34d1c7d7960f6a95c48b0b6c01d99cd13bdae51a46
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-minio-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-minio-1
     command: server /export --console-address ":9090"
     environment:
       MINIO_ROOT_USER: access-key
@@ -87,7 +86,7 @@ services:
 
   plane-migrator:
     image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-migrator-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-migrator-1
     restart: "no"
     command: ./bin/docker-entrypoint-migrator.sh
     networks: ["plane"]
@@ -138,7 +137,7 @@ services:
 
   plane-api:
     image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-api-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-api-1
     command: ./bin/docker-entrypoint-api.sh
     environment: *plane-app-env
     # The proxy (caddy) dials the bare upstream name `api`; alias this service to
@@ -174,7 +173,7 @@ services:
 
   plane-worker:
     image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-worker-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-worker-1
     command: ./bin/docker-entrypoint-worker.sh
     environment: *plane-app-env
     networks: ["plane"]
@@ -185,7 +184,7 @@ services:
 
   plane-beat-worker:
     image: makeplane/plane-backend:${PLANE_TAG:-v1.3.1@sha256:2cdcb5f778c6ccacebce0e5a751d39fac4a549a44e049a5b110a7623cfdad139} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-beat-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-beat-1
     command: ./bin/docker-entrypoint-beat.sh
     environment: *plane-app-env
     networks: ["plane"]
@@ -195,7 +194,7 @@ services:
 
   plane-live:
     image: makeplane/plane-live:${PLANE_TAG:-v1.3.1@sha256:2073b6950a394545ea1db6ed4157e951ad5a6e1881e74f4f9238ace6c35bbf3d} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-live-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-live-1
     environment:
       # The proxy routes `/live/` here by the bare name `live`; the upstream
       # api is reachable by its alias `api` on the `plane` network.
@@ -213,7 +212,7 @@ services:
 
   plane-web:
     image: makeplane/plane-frontend:${PLANE_TAG:-v1.3.1@sha256:c178fd85c4588165262cfe748bd103fdeccebbbab827c53e71b9ce32fff84f86} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-web-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-web-1
     networks:
       plane:
         aliases: ["web"]
@@ -225,7 +224,7 @@ services:
 
   plane-space:
     image: makeplane/plane-space:${PLANE_TAG:-v1.3.1@sha256:e08c2c8741ae6f81a9326dc9201e7e09c0c411b87a20198f9ea9e5cf2fae3488} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-space-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-space-1
     networks:
       plane:
         aliases: ["space"]
@@ -237,7 +236,7 @@ services:
 
   plane-admin:
     image: makeplane/plane-admin:${PLANE_TAG:-v1.3.1@sha256:ff9219127a2c2c4a4bb066d6a0e25a5fc6a11204cf8484b521dada53d696fe43} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-admin-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-admin-1
     networks:
       plane:
         aliases: ["admin"]
@@ -249,7 +248,7 @@ services:
 
   plane-proxy:
     image: makeplane/plane-proxy:${PLANE_TAG:-v1.3.1@sha256:b4f8bb6998052dcd1488171a90d473674cefbc6ec77114d5095b48c805f4ad27} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-proxy-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-proxy-1
     networks: ["plane"]
     # LOOPBACK ONLY: the one published port of Plane itself. The proxy passes
     # requests on to web, space, admin, api and live.
@@ -281,7 +280,7 @@ services:
   # Node. The login is a fixed development value; src/dev-setup.ts uses the same.
   plane-bootstrap:
     image: makeplane/plane-live:${PLANE_TAG:-v1.3.1@sha256:2073b6950a394545ea1db6ed4157e951ad5a6e1881e74f4f9238ace6c35bbf3d} # immutable release tag, digest-bound
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-bootstrap-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-bootstrap-1
     restart: "no"
     entrypoint: ["node", "/bootstrap/bootstrap.mjs"]
     environment:
@@ -305,7 +304,7 @@ services:
     build:
       context: ./plane-mcp
     image: cinatra/plane-mcp-bridge:dev
-    container_name: ${PLANE_DEV_CONTAINER_PREFIX:-cinatra-plane}-mcp-1
+    container_name: ${CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX:-cinatra-plane}-mcp-1
     # `--pass-environment` hands the three PLANE_ values to the stdio server. The
     # proxy runs in its default mode with sessions (initialize, Mcp-Session-Id,
     # tools/list), which is what the connector's development hook speaks.
@@ -317,6 +316,8 @@ services:
     environment:
       PLANE_BASE_URL: http://api:8000
       PLANE_WORKSPACE_SLUG: acme
+      # The development hook reads the published port here.
+      PUBLISHED_PORT: ${PLANE_DEV_MCP_PORT:-3450}
     volumes:
       - plane-bridge:/run/plane-bridge:ro
     # On the `plane` network, so it reaches the Plane API as http://api:8000.

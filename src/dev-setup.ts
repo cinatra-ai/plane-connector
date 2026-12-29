@@ -103,7 +103,12 @@ export const DEV_LOGIN: PlaneDevLogin = {
   projectIdentifier: "DEMO",
 };
 
+/** Where our own Plane runs. */
+type DevSite = { containerName: string; serverUrl: string; mcpUrl: string };
+
 export type PlaneDevSetupDeps = {
+  /** By default the compose file's default names and ports. */
+  site?: DevSite;
   registry: Pick<HostExternalMcpRegistryService, "getServerById" | "upsertServer">;
   helpers: ExtensionDevSetupContext["helpers"];
   log: (message: string) => void;
@@ -289,38 +294,39 @@ export async function probePlaneMcpBridge(url: string): Promise<number | null> {
  * logs a one-time setup hint and skips the row.
  */
 export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<ExtensionDevSetupStatus> {
-  if (!deps.helpers.probeDockerContainer(LOCAL_PLANE.containerName)) {
+  const site = deps.site ?? LOCAL_PLANE;
+  if (!deps.helpers.probeDockerContainer(site.containerName)) {
     return {
       status: "skipped",
-      reason: `${LOCAL_PLANE.containerName} not running (start ${COMPOSE_FILE}: docker compose -f <file> up -d --wait)`,
+      reason: `${site.containerName} not running (start ${COMPOSE_FILE}: docker compose -f <file> up -d --wait)`,
     };
   }
   // Plane's proxy + api take a while to settle behind first-boot migrations;
   // use the resilient retry probe rather than a one-shot.
-  if (!(await deps.helpers.probeHttpReachableWithRetry(LOCAL_PLANE.serverUrl + LOCAL_PLANE.healthPath))) {
+  if (!(await deps.helpers.probeHttpReachableWithRetry(site.serverUrl + LOCAL_PLANE.healthPath))) {
     return {
       status: "skipped",
-      reason: `${LOCAL_PLANE.serverUrl}${LOCAL_PLANE.healthPath} not reachable yet (Plane still booting)`,
+      reason: `${site.serverUrl}${LOCAL_PLANE.healthPath} not reachable yet (Plane still booting)`,
     };
   }
 
   // For a Plane that has another administrator than the fixed development login.
   const setupHint =
-    `Plane is up at ${LOCAL_PLANE.serverUrl}. ` +
+    `Plane is up at ${site.serverUrl}. ` +
     `If the connector does not show Connected, this Plane has an administrator of its own. Connect it by hand: ` +
-    `(1) sign in at ${LOCAL_PLANE.serverUrl}, ` +
+    `(1) sign in at ${site.serverUrl}, ` +
     `(2) mint a PAT (Profile → API tokens) and note your workspace slug + a project, ` +
     `(3) paste them into the Plane connector setup page.`;
 
   // Only wire an enabled MCP row when a REAL Plane MCP bridge answers tools/list.
-  const mcpUrl = deps.mcpUrl?.trim() || LOCAL_PLANE.mcpUrl;
+  const mcpUrl = deps.mcpUrl?.trim() || site.mcpUrl;
 
   // The address may carry a credential, so no message prints it: each names the variable instead.
   const toolCount = await probePlaneMcpBridge(mcpUrl);
   if (toolCount === null) {
     deps.log(
       `${setupHint} (No Plane MCP bridge answered tools/list, so no row was wired. The service plane-mcp of ` +
-        `${COMPOSE_FILE} serves it at ${LOCAL_PLANE.mcpUrl}; ${LOCAL_PLANE.mcpUrlEnvVar} names another one.)`,
+        `${COMPOSE_FILE} serves it at ${site.mcpUrl}; ${LOCAL_PLANE.mcpUrlEnvVar} names another one.)`,
     );
     return {
       status: "skipped",
@@ -361,7 +367,7 @@ export async function autoSetupLocalPlane(deps: PlaneDevSetupDeps): Promise<Exte
   deps.log(setupHint);
   return {
     status: existing ? "already-wired" : "created",
-    siteUrl: LOCAL_PLANE.serverUrl,
+    siteUrl: site.serverUrl,
     detail:
       `row ${LOCAL_PLANE.rowId} ${existing ? "refreshed" : "created"} ` +
       `(the MCP bridge advertised ${toolCount} tools; ${LOCAL_PLANE.allowedTools.length} Layer-A tools allowlisted; no bearer — X-API-Key auth)`,
@@ -409,38 +415,55 @@ export async function autoConnectPlaneConfig(log: (message: string) => void, dev
   }
 }
 
-/** The MCP bridge URL, from the host's manifest-declared override road. A host
- *  without the member, an unset variable, or a host that fails to answer yields
- *  none: this hook never throws. The error's text is not logged. */
-function resolveMcpUrl(ctx: ExtensionDevSetupContext): string | undefined {
+/** The values of the manifest-declared override road. A host without the member
+ *  or a host that fails to answer yields none: this hook never throws. The
+ *  error's text is not logged. */
+function resolveDevOverrides(ctx: ExtensionDevSetupContext): Record<string, string> {
   try {
     const config = ctx.capabilities.resolveProviders("@cinatra-ai/host:connector-config")[0]?.impl as
       | { resolveEnvOverrides?(packageName: string): Record<string, string> }
       | undefined;
-    return config?.resolveEnvOverrides?.("@cinatra-ai/plane-connector")?.mcpUrl;
+    return config?.resolveEnvOverrides?.("@cinatra-ai/plane-connector") ?? {};
   } catch {
-    ctx.log("[plane] the host could not read the declared overrides; the MCP bridge URL counts as not set");
-    return undefined;
+    ctx.log("[plane] the host could not read the declared overrides; the defaults apply");
+    return {};
   }
 }
 
-/** Whether the container of our compose file runs and is the one behind
- *  `LOCAL_PLANE.serverUrl`. The fixed login goes nowhere else: with another
- *  published port, a different Plane may answer at that address. The compose file
- *  hands the published port to the proxy as APP_DOMAIN. */
-function isOurPlaneAtDefaultAddress(helpers: ExtensionDevSetupContext["helpers"]): boolean {
-  if (!helpers.probeDockerContainer(LOCAL_PLANE.containerName)) return false;
-  const domain = helpers.dockerExecCapture(LOCAL_PLANE.containerName, ["printenv", "APP_DOMAIN"]);
-  return domain.code === 0 && domain.out.trim() === new URL(LOCAL_PLANE.serverUrl).host;
+/** Our own Plane, as its running containers report it. The compose file hands the
+ *  published port to the proxy as APP_DOMAIN and to the bridge as PUBLISHED_PORT.
+ *  `reported` tells whether the proxy runs and named a usable port. The fixed login
+ *  goes nowhere else: at any other address a different Plane may answer. */
+function findOurPlane(helpers: ExtensionDevSetupContext["helpers"], prefix = ""): { site: DevSite; reported: boolean } {
+  const container = (service: string) => `${prefix || "cinatra-plane"}-${service}-1`;
+  const portOf = (service: string, variable: string, form: RegExp): number | undefined => {
+    if (!helpers.probeDockerContainer(container(service))) return undefined;
+    const answer = helpers.dockerExecCapture(container(service), ["printenv", variable]);
+    const port = answer.code === 0 ? Number(form.exec(answer.out.trim())?.[1]) : NaN;
+    return port >= 1 && port <= 65535 ? port : undefined;
+  };
+  const http = portOf("proxy", "APP_DOMAIN", /^localhost:(\d+)$/);
+  const mcp = portOf("mcp", "PUBLISHED_PORT", /^(\d+)$/);
+  return {
+    site: {
+      containerName: container("proxy"),
+      serverUrl: http ? `http://localhost:${http}` : LOCAL_PLANE.serverUrl,
+      mcpUrl: mcp ? `http://localhost:${mcp}/mcp` : LOCAL_PLANE.mcpUrl,
+    },
+    reported: http !== undefined,
+  };
 }
 
 /** The `cinatra.devSetup` entry point the host's dev-only shell invokes. */
 export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<ExtensionDevSetupStatus> {
+  const overrides = resolveDevOverrides(ctx);
+  const { site, reported } = findOurPlane(ctx.helpers, overrides.devContainerPrefix);
+
   // Facet 1 (owner ruling — AUTOMATIC connection): headlessly ensure a
   // persisted, validated connector config first, so the connector reports
   // "Connected" independently of whether an MCP bridge is present. Soft — never
   // affects the row-wiring status below.
-  await autoConnectPlaneConfig(ctx.log, isOurPlaneAtDefaultAddress(ctx.helpers) ? DEV_LOGIN : undefined);
+  await autoConnectPlaneConfig(ctx.log, reported ? { ...DEV_LOGIN, baseUrl: site.serverUrl } : undefined);
 
   // Facet 2: wire the external_mcp_servers row when a real Plane MCP bridge
   // answers `tools/list` at the declared URL (exposes Plane tools to agents).
@@ -452,6 +475,7 @@ export async function runDevSetup(ctx: ExtensionDevSetupContext): Promise<Extens
     registry: registryImpl,
     helpers: ctx.helpers,
     log: ctx.log,
-    mcpUrl: resolveMcpUrl(ctx),
+    site,
+    mcpUrl: overrides.mcpUrl,
   });
 }
