@@ -225,9 +225,10 @@ describe("runDevSetup (the connector's own development services)", () => {
     const container = opts.container ?? LOCAL_PLANE.containerName;
     const bridgeContainer = opts.bridgeContainer ?? "cinatra-plane-mcp-1";
     // The host joins the two output streams with a line break.
+    const command = (name: string, argv: readonly string[]) => JSON.stringify([name, argv]);
     const answers = new Map([
-      [`${container} printenv APP_DOMAIN`, opts.domain ?? { code: 0, out: "localhost:3400\n\n" }],
-      [`${bridgeContainer} printenv PUBLISHED_PORT`, opts.bridgePort ?? { code: 0, out: "3450\n\n" }],
+      [command(container, ["printenv", "APP_DOMAIN"]), opts.domain ?? { code: 0, out: "localhost:3400\n\n" }],
+      [command(bridgeContainer, ["printenv", "PUBLISHED_PORT"]), opts.bridgePort ?? { code: 0, out: "3450\n\n" }],
     ]);
     const plane = opts.plane ?? [LOCAL_PLANE.serverUrl];
     const bridgeUrl = opts.bridge ?? LOCAL_PLANE.mcpUrl;
@@ -273,7 +274,7 @@ describe("runDevSetup (the connector's own development services)", () => {
       async (url) => plane.some((address) => url === address + LOCAL_PLANE.healthPath) && (opts.reachable ?? true),
     );
     vi.mocked(deps.helpers.dockerExecCapture).mockImplementation(
-      (name, argv) => answers.get([name, ...argv].join(" ")) ?? { code: 1, out: "" },
+      (name, argv) => answers.get(command(name, argv)) ?? { code: 1, out: "" },
     );
     const result = await runDevSetup({
       capabilities: {
@@ -286,7 +287,12 @@ describe("runDevSetup (the connector's own development services)", () => {
       log: deps.log,
     } as unknown as Parameters<typeof runDevSetup>[0]);
     expect(unexpected).toEqual([]);
-    return { result, signIns, save, upsertServer, log: vi.mocked(deps.log).mock.calls.flat().join("\n") };
+    // The health checks go through the host's helpers and carry no login. There is
+    // one, at the place where our own Plane is, and none while it does not run.
+    const healthChecks = vi.mocked(deps.helpers.probeHttpReachableWithRetry).mock.calls.map(([url]) => url);
+    expect(healthChecks).toEqual((opts.running ?? true) ? [plane[0] + LOCAL_PLANE.healthPath] : []);
+    expect(deps.helpers.probeHttp).not.toHaveBeenCalled();
+    return { result, healthChecks, signIns, save, upsertServer, log: vi.mocked(deps.log).mock.calls.flat().join("\n") };
   }
 
   it("connects by itself: signs in with the fixed login, saves the demo project, wires the bridge", async () => {
@@ -334,7 +340,8 @@ describe("runDevSetup (the connector's own development services)", () => {
   });
 
   it("follows another port also without a prefix, and asks nothing at the default address", async () => {
-    const { signIns, save, upsertServer } = await start({ ...OTHER, container: undefined, bridgeContainer: undefined, overrides: { devContainerPrefix: "" } });
+    const { healthChecks, signIns, save, upsertServer } = await start({ ...OTHER, container: undefined, bridgeContainer: undefined, overrides: { devContainerPrefix: "" } });
+    expect(healthChecks).toEqual(["http://localhost:9180/api/instances/"]);
     expect(signIns.map(({ url }) => url)).toEqual(["http://localhost:9180/auth/sign-in/"]);
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://localhost:9180" }));
     expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: OTHER.bridge }));
@@ -358,8 +365,9 @@ describe("runDevSetup (the connector's own development services)", () => {
     ["does not tell its port", { code: 1, out: "localhost:3400\n" }],
     ["tells an address of another machine", { code: 0, out: "localhost:3400@other.test\n\n" }],
     ["tells an address with a path", { code: 0, out: "localhost:3400/other\n\n" }],
-  ])("sends nothing to the Plane at the default address when our container %s", async (_name, domain) => {
-    const { signIns, save } = await start({ domain });
+  ])("asks the Plane at the default address only whether it is there, and never signs in, when our container %s", async (_name, domain) => {
+    const { healthChecks, signIns, save } = await start({ domain });
+    expect(healthChecks).toEqual(["http://localhost:3400/api/instances/"]);
     expect(signIns).toEqual([]);
     expect(save).not.toHaveBeenCalled();
     const asked = vi.mocked(global.fetch).mock.calls.map(([url]) => String(url));
