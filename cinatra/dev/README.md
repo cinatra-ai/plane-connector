@@ -12,9 +12,9 @@ At a development start Cinatra signs in with the same login, so the connector sh
 |---|---|---|
 | `PLANE_DEV_HTTP_PORT` | `3400` | Port of Plane on this machine |
 | `PLANE_DEV_MCP_PORT` | `3450` | Port of the MCP bridge on this machine |
-| `PLANE_DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name |
+| `CINATRA_EXT_CINATRA_HAI_SPLANE_HCONNECTOR__DEV_CONTAINER_PREFIX` | `cinatra-plane` | Start of every container name; Cinatra finds only names that start with `cinatra-` and have lower-case letters, digits and single hyphens |
 | `PLANE_TAG` | the pinned release | Another Plane release |
 
 The tool `list_projects` of the pinned MCP server asks for an address that Plane CE v1.3.1 does not have and answers 404; `retrieve_project` and the work-item tools work.
 
-Cinatra's development setup finds Plane by the container name `cinatra-plane-proxy-1` and the ports 3400 and 3450. With another prefix or port, enter the connection on the setup page. The Plane profile of the Cinatra repository uses the same names and ports, so run only one of the two at a time; each keeps its own data.
+Cinatra's development setup finds the containers by the prefix and reads both ports from them. Set another prefix for Cinatra too, not only for Docker Compose. A connection that is already saved keeps its address: after a change of Plane's port, enter the new one on the setup page.

@@ -43,15 +43,17 @@ function methodOf(init: RequestInit | undefined): string {
  * A fake MCP Streamable-HTTP bridge: answers `initialize` (pins a session id),
  * swallows `notifications/initialized` with a 202, and returns `tools/list`. The
  * body encoding is JSON by default, or SSE (`text/event-stream`) when `sse` is
- * set — the probe must handle both.
+ * set — the probe must handle both. It answers only at its own address.
  */
-function mockMcpBridge(tools: string[], opts: { sse?: boolean; sessionId?: string } = {}): typeof fetch {
+function mockMcpBridge(tools: string[], opts: { url?: string; sse?: boolean; sessionId?: string } = {}): typeof fetch {
+  const address = opts.url ?? "http://localhost:9999/mcp";
   const sessionId = opts.sessionId ?? "sess-abc";
   const encode = (envelope: unknown): { body: string; contentType: string } =>
     opts.sse
       ? { body: `event: message\ndata: ${JSON.stringify(envelope)}\n\n`, contentType: "text/event-stream" }
       : { body: JSON.stringify(envelope), contentType: "application/json" };
-  return vi.fn(async (_url: string, init?: RequestInit) => {
+  return vi.fn(async (url: string, init?: RequestInit) => {
+    if (url !== address) throw new Error(`unexpected request: ${url}`);
     const method = methodOf(init);
     if (method === "initialize") {
       const { body, contentType } = encode({
@@ -206,16 +208,42 @@ describe("autoConnectPlaneConfig (facet 1 — headless demo auto-connect, never-
 describe("runDevSetup (the connector's own development services)", () => {
   const ANOTHER = { instanceId: "i", baseUrl: "https://plane.example", workspaceSlug: "w", projectId: "p" };
 
-  /** Plane at the fixed address with its two projects; records the sign-ins and the saved config. */
-  async function start(opts: { running?: boolean; domain?: { code: number; out: string }; overrides?: Record<string, string>; saved?: typeof ANOTHER }) {
+  /** Plane with its two projects, its container and its bridge, each only at the given address or name
+   *  (by default ours); any other request fails the test. Records the sign-ins and the saved config. */
+  async function start(opts: {
+    running?: boolean;
+    reachable?: boolean;
+    container?: string;
+    bridgeContainer?: string;
+    bridgePort?: { code: number; out: string };
+    plane?: string[];
+    bridge?: string;
+    domain?: { code: number; out: string };
+    overrides?: Record<string, string>;
+    saved?: typeof ANOTHER;
+  }) {
+    const container = opts.container ?? LOCAL_PLANE.containerName;
+    const bridgeContainer = opts.bridgeContainer ?? "cinatra-plane-mcp-1";
+    // The host joins the two output streams with a line break.
+    const answers = new Map([
+      [`${container} printenv APP_DOMAIN`, opts.domain ?? { code: 0, out: "localhost:3400\n\n" }],
+      [`${bridgeContainer} printenv PUBLISHED_PORT`, opts.bridgePort ?? { code: 0, out: "3450\n\n" }],
+    ]);
+    const plane = opts.plane ?? [LOCAL_PLANE.serverUrl];
+    const bridgeUrl = opts.bridge ?? LOCAL_PLANE.mcpUrl;
+    const unexpected: string[] = [];
     const signIns: { url: string; email: string | null; password: string | null }[] = [];
-    const bridge = mockMcpBridge(["create_work_item"]);
+    const bridge = mockMcpBridge(["create_work_item"], { url: bridgeUrl });
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     global.fetch = vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input);
-      if (url === LOCAL_PLANE.mcpUrl) return bridge(url, init);
+      if (url === bridgeUrl) return bridge(url, init);
       const route = new URL(url).pathname;
-      if (url.startsWith(ANOTHER.baseUrl)) return json({}, 401);
+      if (url.startsWith(`${ANOTHER.baseUrl}/`)) return json({}, 401);
+      if (!plane.some((address) => url.startsWith(`${address}/`))) {
+        unexpected.push(url);
+        throw new Error(`unexpected request: ${url}`);
+      }
       if (route === "/api/instances/") return json({ instance: { current_version: SUPPORTED_PLANE_VERSIONS[0] } });
       if (route === "/auth/get-csrf-token/") return json({ csrf_token: "c" });
       if (route === "/auth/sign-in/") {
@@ -229,26 +257,36 @@ describe("runDevSetup (the connector's own development services)", () => {
       return json({ results: [] });
     }) as unknown as typeof fetch;
     const save = vi.fn(async (_config: unknown) => {});
+    const resolveEnvOverrides = () => opts.overrides ?? {};
     registerPlaneConnector({
       secretsCodec: { encryptSecret: () => ({ ciphertext: "", iv: "" }), decryptSecret: () => "old" },
       loadInstanceConfig: async () =>
         opts.saved ? { ...opts.saved, encryptedPat: { ciphertext: "", iv: "" }, updatedAt: "" } : null,
       saveInstanceConfig: save,
-      resolveEnvOverrides: () => opts.overrides ?? {},
+      resolveEnvOverrides,
     });
     const { deps, upsertServer } = makeDeps();
-    vi.mocked(deps.helpers.probeDockerContainer).mockReturnValue(opts.running ?? true);
-    // The host joins the two output streams with a line break.
-    vi.mocked(deps.helpers.dockerExecCapture).mockReturnValue(opts.domain ?? { code: 0, out: "localhost:3400\n\n" });
+    vi.mocked(deps.helpers.probeDockerContainer).mockImplementation(
+      (name) => (name === container && (opts.running ?? true)) || name === bridgeContainer,
+    );
+    vi.mocked(deps.helpers.probeHttpReachableWithRetry).mockImplementation(
+      async (url) => plane.some((address) => url === address + LOCAL_PLANE.healthPath) && (opts.reachable ?? true),
+    );
+    vi.mocked(deps.helpers.dockerExecCapture).mockImplementation(
+      (name, argv) => answers.get([name, ...argv].join(" ")) ?? { code: 1, out: "" },
+    );
     const result = await runDevSetup({
       capabilities: {
         resolveProviders: (id: string) =>
-          id === "@cinatra-ai/host:external-mcp-registry" ? [{ packageName: "host", impl: deps.registry }] : [],
+          id === "@cinatra-ai/host:external-mcp-registry"
+            ? [{ packageName: "host", impl: deps.registry }]
+            : id === "@cinatra-ai/host:connector-config" ? [{ packageName: "host", impl: { resolveEnvOverrides } }] : [],
       },
       helpers: deps.helpers,
       log: deps.log,
     } as unknown as Parameters<typeof runDevSetup>[0]);
-    return { result, signIns, save, upsertServer };
+    expect(unexpected).toEqual([]);
+    return { result, signIns, save, upsertServer, log: vi.mocked(deps.log).mock.calls.flat().join("\n") };
   }
 
   it("connects by itself: signs in with the fixed login, saves the demo project, wires the bridge", async () => {
@@ -263,6 +301,53 @@ describe("runDevSetup (the connector's own development services)", () => {
     expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: LOCAL_PLANE.mcpUrl }));
   });
 
+  /** The compose file started with another prefix and other ports. The host finds only names that start with `cinatra-`. */
+  const OTHER = {
+    container: "cinatra-other-proxy-1",
+    bridgeContainer: "cinatra-other-mcp-1",
+    bridgePort: { code: 0, out: "9190\n\n" },
+    plane: ["http://localhost:9180"],
+    bridge: "http://localhost:9190/mcp",
+    domain: { code: 0, out: "localhost:9180\n\n" },
+    overrides: { devContainerPrefix: "cinatra-other" },
+  };
+
+  it("follows another prefix and other ports: container, login, saved connection and bridge", async () => {
+    const { result, signIns, save, upsertServer, log } = await start(OTHER);
+    expect(signIns).toEqual([
+      { url: "http://localhost:9180/auth/sign-in/", email: DEV_LOGIN.adminEmail, password: DEV_LOGIN.adminPassword },
+    ]);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://localhost:9180", projectId: "demo" }));
+    expect(result).toMatchObject({ status: "created", siteUrl: "http://localhost:9180" });
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: OTHER.bridge }));
+    expect(log).toContain("Plane is up at http://localhost:9180.");
+    expect(log).toContain("sign in at http://localhost:9180,");
+  });
+
+  it.each([
+    ["the container does not run", { running: false }, "cinatra-other-proxy-1 not running"],
+    ["Plane does not answer", { reachable: false }, "http://localhost:9180/api/instances/ not reachable"],
+  ])("names the place it looked at when %s", async (_name, state, reason) => {
+    const { result, upsertServer } = await start({ ...OTHER, ...state });
+    expect(result).toEqual({ status: "skipped", reason: expect.stringContaining(reason) });
+    expect(upsertServer).not.toHaveBeenCalled();
+  });
+
+  it("follows another port also without a prefix, and asks nothing at the default address", async () => {
+    const { signIns, save, upsertServer } = await start({ ...OTHER, container: undefined, bridgeContainer: undefined, overrides: { devContainerPrefix: "" } });
+    expect(signIns.map(({ url }) => url)).toEqual(["http://localhost:9180/auth/sign-in/"]);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://localhost:9180" }));
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: OTHER.bridge }));
+  });
+
+  it.each([
+    ["does not name it", { code: 1, out: "3999\n" }],
+    ["names no port", { code: 0, out: "3999@other.test\n\n" }],
+  ])("asks the bridge at the default port when its container %s", async (_name, bridgePort) => {
+    const { upsertServer } = await start({ bridgePort });
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: LOCAL_PLANE.mcpUrl }));
+  });
+
   it("keeps the fixed login to itself when the container does not run", async () => {
     const { signIns, save } = await start({ running: false });
     expect(signIns).toEqual([]);
@@ -270,8 +355,9 @@ describe("runDevSetup (the connector's own development services)", () => {
   });
 
   it.each([
-    ["is published on another port", { code: 0, out: "localhost:3999\n\n" }],
-    ["does not tell its port", { code: 1, out: "\n" }],
+    ["does not tell its port", { code: 1, out: "localhost:3400\n" }],
+    ["tells an address of another machine", { code: 0, out: "localhost:3400@other.test\n\n" }],
+    ["tells an address with a path", { code: 0, out: "localhost:3400/other\n\n" }],
   ])("sends nothing to the Plane at the default address when our container %s", async (_name, domain) => {
     const { signIns, save } = await start({ domain });
     expect(signIns).toEqual([]);
@@ -281,7 +367,10 @@ describe("runDevSetup (the connector's own development services)", () => {
   });
 
   it("never sends the fixed login to an address from an override", async () => {
-    const { signIns, save } = await start({ overrides: { baseUrl: "http://plane.override.test" } });
+    const { signIns, save } = await start({
+      plane: [LOCAL_PLANE.serverUrl, "http://plane.override.test"],
+      overrides: { baseUrl: "http://plane.override.test" },
+    });
     expect(signIns).toEqual([]);
     expect(save).not.toHaveBeenCalled();
   });
@@ -296,7 +385,7 @@ describe("runDevSetup (the connector's own development services)", () => {
 describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
   it("wires the row at the URL the host resolves and ignores the old process variable", async () => {
     process.env.PLANE_MCP_URL = "http://plane.process.test/mcp";
-    global.fetch = mockMcpBridge(["list_projects"]);
+    global.fetch = mockMcpBridge(["list_projects"], { url: "http://plane.override.test/mcp" });
     const { deps, upsertServer } = makeDeps();
     const resolveEnvOverrides = vi.fn((_pkg: string) => ({ mcpUrl: "http://plane.override.test/mcp" }));
     const impls: Record<string, unknown> = {
@@ -318,6 +407,8 @@ describe("runDevSetup (the MCP bridge URL comes from the host)", () => {
     expect(upsertServer).toHaveBeenCalledWith(
       expect.objectContaining({ serverUrl: "http://plane.override.test/mcp" }),
     );
+    // The three requests of the handshake, each to that address.
+    expect(vi.mocked(global.fetch).mock.calls.map(([url]) => url)).toEqual(Array(3).fill("http://plane.override.test/mcp"));
   });
 
   it("a host that throws on the overrides is a soft skip, never a rejection", async () => {
@@ -373,6 +464,17 @@ describe("autoSetupLocalPlane", () => {
     expect(hint).not.toContain("--profile");
   });
 
+  it("names the bridge of the site it was given when none answers there", async () => {
+    global.fetch = vi.fn(async () => new Response("", { status: 500 })) as unknown as typeof fetch;
+    const { deps, log } = makeDeps();
+    const site = { containerName: "cinatra-other-proxy-1", serverUrl: "http://localhost:9180", mcpUrl: "http://localhost:9190/mcp" };
+
+    expect((await autoSetupLocalPlane({ ...deps, site })).status).toBe("skipped");
+
+    expect(vi.mocked(global.fetch).mock.calls.map(([url]) => url)).toEqual([site.mcpUrl]);
+    expect(log.mock.calls.flat().join("\n")).toContain(`serves it at ${site.mcpUrl};`);
+  });
+
   it.each([
     ["the bridge does not answer", false, false],
     ["the row is written", true, false],
@@ -380,7 +482,7 @@ describe("autoSetupLocalPlane", () => {
   ])("an address that carries a credential is in no message: %s", async (_name, answers, refuses) => {
     const mcpUrl = "http://user:secret-in-url@bridge.test/mcp?token=secret-in-url";
     global.fetch = answers
-      ? mockMcpBridge(["list_projects"])
+      ? mockMcpBridge(["list_projects"], { url: mcpUrl })
       : (vi.fn(async () => new Response("", { status: 500 })) as unknown as typeof fetch);
     const { deps, upsertServer, log } = makeDeps();
     if (refuses) {
