@@ -432,14 +432,15 @@ function resolveDevOverrides(ctx: ExtensionDevSetupContext): Record<string, stri
 
 /** Our own Plane, as its running containers report it. The compose file hands the
  *  published port to the proxy as APP_DOMAIN and to the bridge as PUBLISHED_PORT.
- *  `reported` tells whether the proxy runs and named its port. The fixed login
+ *  `reported` tells whether the proxy runs and named a usable port. The fixed login
  *  goes nowhere else: at any other address a different Plane may answer. */
 function findOurPlane(helpers: ExtensionDevSetupContext["helpers"], prefix = ""): { site: DevSite; reported: boolean } {
   const container = (service: string) => `${prefix || "cinatra-plane"}-${service}-1`;
-  const portOf = (service: string, variable: string, form: RegExp): string | undefined => {
+  const portOf = (service: string, variable: string, form: RegExp): number | undefined => {
     if (!helpers.probeDockerContainer(container(service))) return undefined;
     const answer = helpers.dockerExecCapture(container(service), ["printenv", variable]);
-    return answer.code === 0 ? form.exec(answer.out.trim())?.[1] : undefined;
+    const port = answer.code === 0 ? Number(form.exec(answer.out.trim())?.[1]) : NaN;
+    return port >= 1 && port <= 65535 ? port : undefined;
   };
   const http = portOf("proxy", "APP_DOMAIN", /^localhost:(\d+)$/);
   const mcp = portOf("mcp", "PUBLISHED_PORT", /^(\d+)$/);

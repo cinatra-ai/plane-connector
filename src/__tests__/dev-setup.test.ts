@@ -209,7 +209,8 @@ describe("runDevSetup (the connector's own development services)", () => {
   const ANOTHER = { instanceId: "i", baseUrl: "https://plane.example", workspaceSlug: "w", projectId: "p" };
 
   /** Plane with its two projects, its container and its bridge, each only at the given address or name
-   *  (by default ours); any other request fails the test. Records the sign-ins and the saved config. */
+   *  (by default ours); any other request fails the test. A saved connection's own address refuses its token.
+   *  Records the saved config and every request that carries the fixed login, wherever it goes. */
   async function start(opts: {
     running?: boolean;
     reachable?: boolean;
@@ -233,24 +234,23 @@ describe("runDevSetup (the connector's own development services)", () => {
     const plane = opts.plane ?? [LOCAL_PLANE.serverUrl];
     const bridgeUrl = opts.bridge ?? LOCAL_PLANE.mcpUrl;
     const unexpected: string[] = [];
-    const signIns: { url: string; email: string | null; password: string | null }[] = [];
+    const logins: { url: string; email: string | null; password: string | null }[] = [];
     const bridge = mockMcpBridge(["create_work_item"], { url: bridgeUrl });
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     global.fetch = vi.fn(async (input: string, init?: RequestInit) => {
       const url = String(input);
+      const sent = String(init?.body ?? "");
+      const form = new URLSearchParams(sent);
+      if (sent.includes(DEV_LOGIN.adminPassword)) logins.push({ url, email: form.get("email"), password: form.get("password") });
       if (url === bridgeUrl) return bridge(url, init);
       const route = new URL(url).pathname;
-      if (url.startsWith(`${ANOTHER.baseUrl}/`)) return json({}, 401);
+      if (opts.saved && url.startsWith(`${opts.saved.baseUrl}/`)) return json({}, 401);
       if (!plane.some((address) => url.startsWith(`${address}/`))) {
         unexpected.push(url);
         throw new Error(`unexpected request: ${url}`);
       }
       if (route === "/api/instances/") return json({ instance: { current_version: SUPPORTED_PLANE_VERSIONS[0] } });
       if (route === "/auth/get-csrf-token/") return json({ csrf_token: "c" });
-      if (route === "/auth/sign-in/") {
-        const form = new URLSearchParams(String(init?.body));
-        signIns.push({ url, email: form.get("email"), password: form.get("password") });
-      }
       if (route === "/api/workspaces/acme/projects/") {
         return json([{ id: "of-plane", identifier: "PDP" }, { id: "demo", identifier: "DEMO" }]);
       }
@@ -292,14 +292,20 @@ describe("runDevSetup (the connector's own development services)", () => {
     const healthChecks = vi.mocked(deps.helpers.probeHttpReachableWithRetry).mock.calls.map(([url]) => url);
     expect(healthChecks).toEqual((opts.running ?? true) ? [plane[0] + LOCAL_PLANE.healthPath] : []);
     expect(deps.helpers.probeHttp).not.toHaveBeenCalled();
-    return { result, healthChecks, signIns, save, upsertServer, log: vi.mocked(deps.log).mock.calls.flat().join("\n") };
+    return { result, healthChecks, logins, save, upsertServer, log: vi.mocked(deps.log).mock.calls.flat().join("\n") };
   }
 
+  /** The two requests that carry the fixed login: the first sets up the administrator, the second signs in. */
+  const fixedLoginAt = (address: string) =>
+    ["/api/instances/admins/sign-up/", "/auth/sign-in/"].map((route) => ({
+      url: address + route,
+      email: DEV_LOGIN.adminEmail,
+      password: DEV_LOGIN.adminPassword,
+    }));
+
   it("connects by itself: signs in with the fixed login, saves the demo project, wires the bridge", async () => {
-    const { result, signIns, save, upsertServer } = await start({});
-    expect(signIns).toEqual([
-      { url: `${LOCAL_PLANE.serverUrl}/auth/sign-in/`, email: DEV_LOGIN.adminEmail, password: DEV_LOGIN.adminPassword },
-    ]);
+    const { result, logins, save, upsertServer } = await start({});
+    expect(logins).toEqual(fixedLoginAt("http://localhost:3400"));
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({ baseUrl: LOCAL_PLANE.serverUrl, workspaceSlug: "acme", projectId: "demo" }),
     );
@@ -319,10 +325,8 @@ describe("runDevSetup (the connector's own development services)", () => {
   };
 
   it("follows another prefix and other ports: container, login, saved connection and bridge", async () => {
-    const { result, signIns, save, upsertServer, log } = await start(OTHER);
-    expect(signIns).toEqual([
-      { url: "http://localhost:9180/auth/sign-in/", email: DEV_LOGIN.adminEmail, password: DEV_LOGIN.adminPassword },
-    ]);
+    const { result, logins, save, upsertServer, log } = await start(OTHER);
+    expect(logins).toEqual(fixedLoginAt("http://localhost:9180"));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://localhost:9180", projectId: "demo" }));
     expect(result).toMatchObject({ status: "created", siteUrl: "http://localhost:9180" });
     expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: OTHER.bridge }));
@@ -340,9 +344,9 @@ describe("runDevSetup (the connector's own development services)", () => {
   });
 
   it("follows another port also without a prefix, and asks nothing at the default address", async () => {
-    const { healthChecks, signIns, save, upsertServer } = await start({ ...OTHER, container: undefined, bridgeContainer: undefined, overrides: { devContainerPrefix: "" } });
+    const { healthChecks, logins, save, upsertServer } = await start({ ...OTHER, container: undefined, bridgeContainer: undefined, overrides: { devContainerPrefix: "" } });
     expect(healthChecks).toEqual(["http://localhost:9180/api/instances/"]);
-    expect(signIns.map(({ url }) => url)).toEqual(["http://localhost:9180/auth/sign-in/"]);
+    expect(logins).toEqual(fixedLoginAt("http://localhost:9180"));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: "http://localhost:9180" }));
     expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: OTHER.bridge }));
   });
@@ -350,14 +354,25 @@ describe("runDevSetup (the connector's own development services)", () => {
   it.each([
     ["does not name it", { code: 1, out: "3999\n" }],
     ["names no port", { code: 0, out: "3999@other.test\n\n" }],
+    ["names a port above the last one", { code: 0, out: "65536\n\n" }],
+    ["names port zero", { code: 0, out: "0\n\n" }],
   ])("asks the bridge at the default port when its container %s", async (_name, bridgePort) => {
     const { upsertServer } = await start({ bridgePort });
     expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: LOCAL_PLANE.mcpUrl }));
   });
 
+  it.each(["1", "65535"])("follows port %s, the first and the last one there is", async (port) => {
+    const plane = `http://localhost:${port}`;
+    const { logins } = await start({ plane: [plane], domain: { code: 0, out: `localhost:${port}\n\n` } });
+    expect(logins).toEqual(fixedLoginAt(plane));
+    const bridge = `http://localhost:${port}/mcp`;
+    const { upsertServer } = await start({ bridge, bridgePort: { code: 0, out: `${port}\n\n` } });
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: bridge }));
+  });
+
   it("keeps the fixed login to itself when the container does not run", async () => {
-    const { signIns, save } = await start({ running: false });
-    expect(signIns).toEqual([]);
+    const { logins, save } = await start({ running: false });
+    expect(logins).toEqual([]);
     expect(save).not.toHaveBeenCalled();
   });
 
@@ -365,27 +380,29 @@ describe("runDevSetup (the connector's own development services)", () => {
     ["does not tell its port", { code: 1, out: "localhost:3400\n" }],
     ["tells an address of another machine", { code: 0, out: "localhost:3400@other.test\n\n" }],
     ["tells an address with a path", { code: 0, out: "localhost:3400/other\n\n" }],
+    ["tells a port above the last one", { code: 0, out: "localhost:65536\n\n" }],
+    ["tells port zero", { code: 0, out: "localhost:0\n\n" }],
   ])("asks the Plane at the default address only whether it is there, and never signs in, when our container %s", async (_name, domain) => {
-    const { healthChecks, signIns, save } = await start({ domain });
+    const { healthChecks, logins, save } = await start({ domain });
     expect(healthChecks).toEqual(["http://localhost:3400/api/instances/"]);
-    expect(signIns).toEqual([]);
+    expect(logins).toEqual([]);
     expect(save).not.toHaveBeenCalled();
     const asked = vi.mocked(global.fetch).mock.calls.map(([url]) => String(url));
     expect(asked.filter((url) => url.startsWith(LOCAL_PLANE.serverUrl))).toEqual([]);
   });
 
   it("never sends the fixed login to an address from an override", async () => {
-    const { signIns, save } = await start({
+    const { logins, save } = await start({
       plane: [LOCAL_PLANE.serverUrl, "http://plane.override.test"],
       overrides: { baseUrl: "http://plane.override.test" },
     });
-    expect(signIns).toEqual([]);
+    expect(logins).toEqual([]);
     expect(save).not.toHaveBeenCalled();
   });
 
   it("does not replace a saved connection to another Plane, also when its token is refused", async () => {
-    const { signIns, save } = await start({ saved: ANOTHER });
-    expect(signIns).toEqual([]);
+    const { logins, save } = await start({ saved: ANOTHER });
+    expect(logins).toEqual([]);
     expect(save).not.toHaveBeenCalled();
   });
 });
