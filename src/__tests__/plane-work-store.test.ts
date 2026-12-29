@@ -1862,6 +1862,11 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["a comment", "<p>O<!-- it's -->ld</p>", "Old"],
     ["a comment with a tag and an open quote in it", '<p>O<!-- <br> x=" -->ld</p><p class="a">b</p>', "Old\nb"],
     ["a comment that never ends", "<p>Old<!-- x</p>", "Old"],
+    ["a comment that never ends before a quoted >", '<p>Old<!-- x</p><p title="a > b">Two</p>', "OldTwo"],
+    ["a tag that never ends before a quoted >", `<p title="x>Old</p><p title='a > b'>Two</p>`, "Old\nTwo"],
+    ["two tags that never end around a good one", `<p title="x>Old</p><p title='a > b'>Two</p><p title='y>Three</p>`, "Old\nTwo\nThree"],
+    ["white space written by number", "<p>a&#160;b&#x20;c&#9;d</p>", "a\u00a0b c\td"],
+    ["other entities written by number", "<p>&#65;&#8203;&#x1F600;&#9999999;</p>", "&#65;&#8203;&#x1F600;&#9999999;"],
   ])("%s in the stored text: what is read (cinatra#7957)", async (_what, held, text) => {
     statefulPlane([storedItem({ description_html: `${held}<p></p>${BLOCK}` })]);
     expect((await update({ naturalKey: KEY, dueDate: "2026-07-20" })).value.item).toMatchObject({ body: text, status: "in_progress" });
@@ -1883,11 +1888,15 @@ describe("plane_work_item_update (cinatra#6285)", () => {
   });
 
   // The text comes from outside, so a broken one must not stall the reading.
-  it.each(['<a=">"', '<a="', "<a", "<", "<!--", "<!-- >"])("a long run of %s is read at once (cinatra#7957)", async (part) => {
-    statefulPlane([storedItem({ description_html: `${BLOCK}${part.repeat(60_000)}` })]);
+  it.each([['<a=">"', '"'], ['<a="', '<a="'], ['<a ="> "', ' "'], ["<a", "<a"], ["<", "<"], ["<!--", "<!--"], ["<!-- >", ""]])("a long run of %s is read at once (cinatra#7957)", async (part, left) => {
+    const writes = statefulPlane([storedItem({ description_html: `<p title="a > b">Old</p><p></p>${BLOCK}${part.repeat(60_000)}` })]);
     const started = performance.now();
-    await update({ naturalKey: KEY, dueDate: "2026-07-20" });
+    const { value } = await update({ naturalKey: KEY, dueDate: "2026-07-20" });
     expect(performance.now() - started).toBeLessThan(3_000);
+    expect(value).toMatchObject({ updated: true, item: { status: "in_progress", dependsOn: ["proj1/plan"], dueDate: "2026-07-20" } });
+    const lines = value.item.body.split("\n").map((line: string) => line.trim());
+    expect(lines.filter(Boolean)).toEqual(["Old", left.repeat(60_000).trim()].filter(Boolean));
+    expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }]);
   });
 
   // Breaks if the same title is written again, or refused for the words behind it.
@@ -2121,11 +2130,12 @@ describe("plane_work_item_update (cinatra#6285)", () => {
   });
 
   // Breaks if rich text without a word in it hides the plain text of an item.
-  it.each([
+  it.each<[string, string | null, string | null]>([
     ["none", null, "<div></div>"],
     ["an empty div", "<div></div>", "<div></div>"],
     ["an empty paragraph", "<p></p>", "<p></p>"],
     ["an empty div", "<div></div>", null],
+    ...["&nbsp;", "&#160;", "&#xA0;", "&#32;", "&#x0a;", "&emsp;", "\u00a0"].map((space): [string, string, string] => [`a paragraph of only ${JSON.stringify(space)}`, `<p>${space}</p>`, `<p>${space}</p>`]),
   ])("an item with only plain text, its rich text %s: the text is read, and its loss is write_verification (cinatra#7957)", async (_what, before, after) => {
     const holding = () => [storedItem({ description_html: before, description_stripped: "Only text" })];
     for (const fields of [{ title: "New" }, { dueDate: "2026-07-20" }]) {

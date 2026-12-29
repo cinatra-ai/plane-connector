@@ -193,28 +193,39 @@ type PlaneWorkItem = {
 /** One piece of the stored rich text: a tag, or the text between two tags. */
 type HtmlPiece = { raw: string; tag: { name: string; closing: boolean } | null };
 
+/** Where in a tag a reading stands: outside a value, behind a `=`, in a value
+ *  without quotes, or in one with quotes. */
+const TAG_STATES = ["none", "due", "bare", "'", '"'] as const;
+
 /** Where the tag that begins at `start` ends: behind the first `>` that does not
  *  stand in a quoted attribute, or -1 when there is none. A quote opens a value
- *  only directly behind its `=`. */
-function tagEnd(html: string, start: number): number {
-  let quote = "";
-  let value: "none" | "due" | "bare" = "none"; // behind a `=`, and in a value without quotes
+ *  only directly behind its `=`.
+ *  `endless` holds the places from which no end was found before, each a `<` with
+ *  the state there. A reading that comes to one stops, so that all readings of one
+ *  text together stay linear in its length. */
+function tagEnd(html: string, start: number, endless: Set<number>): number {
+  let state: (typeof TAG_STATES)[number] = "none";
+  const passed: number[] = [];
   for (let i = start; i < html.length; i++) {
     const char = html[i];
-    if (quote) {
-      if (char === quote) quote = "";
+    if (char === "<") {
+      const place = i * TAG_STATES.length + TAG_STATES.indexOf(state);
+      if (endless.has(place)) break;
+      passed.push(place);
+    }
+    if (state === "'" || state === '"') {
+      if (char === state) state = "none";
     } else if (char === ">") {
       return i + 1;
     } else if (!char.trim()) {
-      if (value === "bare") value = "none";
-    } else if (value === "due") {
-      const quoted = char === '"' || char === "'";
-      if (quoted) quote = char;
-      value = quoted ? "none" : "bare";
-    } else if (value === "none" && char === "=") {
-      value = "due";
+      if (state === "bare") state = "none";
+    } else if (state === "due") {
+      state = char === '"' || char === "'" ? char : "bare";
+    } else if (state === "none" && char === "=") {
+      state = "due";
     }
   }
+  for (const place of passed) endless.add(place);
   return -1;
 }
 
@@ -229,16 +240,19 @@ function commentEnd(html: string, start: number): number {
 function readHtml(html: string): HtmlPiece[] {
   const pieces: HtmlPiece[] = [];
   let text = 0; // where the text begins that is not in a piece yet
-  let whole = true; // false once a tag or a comment has no end: then the next `>` ends each
+  let commentsEnd = true; // false once a comment has no end: then no later one has
+  const endless = new Set<number>();
   for (let at = html.indexOf("<"); at !== -1; at = html.indexOf("<", at)) {
     // As in HTML, a `<` before anything else than a name, `/`, `!` or `?` is text.
     if (!/[a-z/!?]/i.test(html[at + 1] ?? "")) {
       at += 1;
       continue;
     }
-    let end = whole ? (html.startsWith("<!--", at) ? commentEnd(html, at) : tagEnd(html, at)) : -1;
+    const comment = html.startsWith("<!--", at);
+    let end = !comment ? tagEnd(html, at, endless) : commentsEnd ? commentEnd(html, at) : -1;
     if (end === -1) {
-      whole = false;
+      // Only this one is broken: the next `>` ends it, and those behind it are read as ever.
+      if (comment) commentsEnd = false;
       end = html.indexOf(">", at) + 1;
       if (end === 0) break; // no `>` follows, so no other tag does either
     }
@@ -258,6 +272,18 @@ function readHtml(html: string): HtmlPiece[] {
  *  own end adds no line. */
 const LINE_BLOCKS = new Set(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre"]);
 
+const NAMED_SPACES: Record<string, string> = { nbsp: "\u00a0", ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009" };
+
+/** The text with its white space that is written as an entity, by name or by number,
+ *  as the character itself. Every other entity stays. */
+function withSpacesDecoded(text: string): string {
+  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{1,6}));/gi, (entity, decimal, hex, name) => {
+    if (name) return NAMED_SPACES[name.toLowerCase()] ?? entity;
+    const char = String.fromCharCode(decimal ? Number(decimal) : parseInt(hex, 16));
+    return char.trim() ? entity : char;
+  });
+}
+
 // LIVE-SMOKE-PROVEN (real Plane CE round-trip): Plane CE public API v1 persists
 // the rich-text `description_html` and returns NEITHER `description_stripped` NOR
 // `description` on read; a plain `description` sent on write is dropped. So the
@@ -275,8 +301,7 @@ function stripHtmlToText(html: string | null | undefined): string {
       return tag.name === "br" || (tag.closing && LINE_BLOCKS.has(tag.name)) ? "\n" : "";
     })
     .join("");
-  return text
-    .replace(/&nbsp;/gi, "\u00a0")
+  return withSpacesDecoded(text)
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     // Decode &amp; LAST — it is the exact inverse of textToHtml, which escapes `&`
@@ -866,13 +891,10 @@ function insideWholeDiv(html: string): string {
 }
 
 /** Stored HTML in the form the connector writes. Taken off is only what Plane
- *  adds: the attributes of paragraphs, one <div> around the whole, and `&nbsp;`
- *  for a no-break space. */
+ *  adds: the attributes of paragraphs, one <div> around the whole, and an entity
+ *  for white space, as `&nbsp;` for a no-break space. */
 function asWritten(html: string | null | undefined): string {
-  return readHtml(insideWholeDiv(html ?? ""))
-    .map(withoutParagraphAttributes)
-    .join("")
-    .replace(/&nbsp;/g, "\u00a0");
+  return withSpacesDecoded(readHtml(insideWholeDiv(html ?? "")).map(withoutParagraphAttributes).join(""));
 }
 
 /** The metadata block of a stored description with its status and dependencies. It
