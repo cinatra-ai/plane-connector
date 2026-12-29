@@ -221,6 +221,7 @@ describe("runDevSetup (the connector's own development services)", () => {
     bridge?: string;
     domain?: { code: number; out: string };
     overrides?: Record<string, string>;
+    configServices?: { packageName: string; impl: object }[];
     saved?: typeof ANOTHER;
   }) {
     const container = opts.container ?? LOCAL_PLANE.containerName;
@@ -281,7 +282,9 @@ describe("runDevSetup (the connector's own development services)", () => {
         resolveProviders: (id: string) =>
           id === "@cinatra-ai/host:external-mcp-registry"
             ? [{ packageName: "host", impl: deps.registry }]
-            : id === "@cinatra-ai/host:connector-config" ? [{ packageName: "host", impl: { resolveEnvOverrides } }] : [],
+            : id === "@cinatra-ai/host:connector-config"
+              ? (opts.configServices ?? [{ packageName: "host", impl: { resolveEnvOverrides } }])
+              : [],
       },
       helpers: deps.helpers,
       log: deps.log,
@@ -359,6 +362,16 @@ describe("runDevSetup (the connector's own development services)", () => {
   ])("asks the bridge at the default port when its container %s", async (_name, bridgePort) => {
     const { upsertServer } = await start({ bridgePort });
     expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: LOCAL_PLANE.mcpUrl }));
+  });
+
+  it.each([
+    ["offers no service for them", []],
+    ["offers a service that cannot read them", [{ packageName: "host", impl: {} }]],
+  ])("keeps the default names and addresses when the host %s", async (_name, configServices) => {
+    const { result, logins, upsertServer } = await start({ configServices });
+    expect(result).toMatchObject({ status: "created", siteUrl: "http://localhost:3400" });
+    expect(logins).toEqual(fixedLoginAt("http://localhost:3400"));
+    expect(upsertServer).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: "http://localhost:3450/mcp" }));
   });
 
   it.each(["1", "65535"])("follows port %s, the first and the last one there is", async (port) => {
