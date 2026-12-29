@@ -70,8 +70,9 @@ project; an unknown input field is refused:
   which opens a closed item again; an item in the backlog, in progress or
   blocked is refused. A new `body` or `status` is refused, and nothing is
   written, when the status block at the end of the text is missing, was changed
-  by hand or has a second marker beside it; the title and the dates can still be
-  changed. Dependencies, assignees and comments are not changed. A date cannot
+  by hand or has a second marker beside it, or when the text holds HTML that this
+  connector cannot read for sure, such as a tag that does not close or an entity it
+  does not know; the title and the dates can still be changed. Dependencies, assignees and comments are not changed. A date cannot
   be removed. A `title` or `body` that holds one of the markers this connector
   uses itself, that of the trigger items included, is refused. No field to
   change, a day that does not exist and a due date before the start date are

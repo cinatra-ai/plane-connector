@@ -191,80 +191,72 @@ type PlaneWorkItem = {
 };
 
 /** One piece of the stored rich text: a tag, or the text between two tags. */
-type HtmlPiece = { raw: string; tag: { name: string; closing: boolean } | null };
+type HtmlPiece = {
+  /** As it is stored. */
+  raw: string;
+  /** With every entity in one form, so that two pieces can be compared. */
+  written: string;
+  tag: { name: string; closing: boolean } | null;
+};
 
-/** Where in a tag a reading stands: outside a value, behind a `=`, in a value
- *  without quotes, or in one with quotes. */
-const TAG_STATES = ["none", "due", "bare", "'", '"'] as const;
+// ── The stored rich text ────────────────────────────────────────────────────
+// This connector has no HTML parser, so it reads only plain, well-formed HTML:
+// balanced tags, attributes with their values in quotes, and the entities below.
+// Any other text "cannot be compared", which never counts as unchanged.
 
-/** Where the tag that begins at `start` ends: behind the first `>` that does not
- *  stand in a quoted attribute, or -1 when there is none. A quote opens a value
- *  only directly behind its `=`.
- *  `endless` holds the places from which no end was found before, each a `<` with
- *  the state there. A reading that comes to one stops, so that all readings of one
- *  text together stay linear in its length. */
-function tagEnd(html: string, start: number, endless: Set<number>): number {
-  let state: (typeof TAG_STATES)[number] = "none";
-  const passed: number[] = [];
-  for (let i = start; i < html.length; i++) {
-    const char = html[i];
-    if (char === "<") {
-      const place = i * TAG_STATES.length + TAG_STATES.indexOf(state);
-      if (endless.has(place)) break;
-      passed.push(place);
-    }
-    if (state === "'" || state === '"') {
-      if (char === state) state = "none";
-    } else if (char === ">") {
-      return i + 1;
-    } else if (!char.trim()) {
-      if (state === "bare") state = "none";
-    } else if (state === "due") {
-      state = char === '"' || char === "'" ? char : "bare";
-    } else if (state === "none" && char === "=") {
-      state = "due";
-    }
-  }
-  for (const place of passed) endless.add(place);
-  return -1;
+const ENTITIES: Record<string, string> = { nbsp: "\u00a0", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const ENTITY = /&(?:(nbsp|amp|lt|gt|quot|apos)|#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6}));/g;
+
+/** The text with the entities this connector knows as their characters. Any other
+ *  one stays, also the number of a character that HTML does not allow or changes. */
+function decodeEntities(text: string, as: (char: string) => string = (char) => char): string {
+  return text.replace(ENTITY, (entity, name?: string, decimal?: string, hex?: string) => {
+    if (name) return as(ENTITIES[name]);
+    const code = decimal ? Number(decimal) : parseInt(hex ?? "", 16);
+    const known =
+      code === 9 || code === 10 || (code >= 0x20 && code < 0x7f) || (code >= 0xa0 && code <= 0x10ffff && !(code >= 0xd800 && code < 0xe000));
+    return known ? as(String.fromCodePoint(code)) : entity;
+  });
 }
 
-/** Where a comment ends, or -1. */
-function commentEnd(html: string, start: number): number {
-  const end = html.indexOf("-->", start + "<!--".length);
-  return end === -1 ? -1 : end + "-->".length;
+function escapeText(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** The stored rich text as its tags and the text between them. Every reading of a
- *  tag in this file goes through here. The raw pieces together are the input. */
-function readHtml(html: string): HtmlPiece[] {
+/** A tag with its attributes, or the text up to the next tag. No value holds a `<`,
+ *  so a quote without an end is no value. */
+const PIECE =
+  /<(\/?)([a-z][a-z0-9-]*)((?:\s+[a-z_:@][a-z0-9_:.@-]*(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'))?)*)\s*(\/?)>|[^<]+/giy;
+/** The tags that have no end. */
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+/** The tags whose content is no text to read, or is not read as HTML. */
+const NO_TEXT_TAGS = new Set(["script", "style", "template", "textarea", "title", "noscript", "iframe", "noembed", "noframes", "xmp", "plaintext"]);
+
+/** The stored rich text as its tags and the text between them, or null when it is
+ *  not plain, well-formed HTML. The raw pieces together are the input. */
+function readHtml(html: string): HtmlPiece[] | null {
+  // An `&` that begins an entity this connector does not know.
+  if (/&[a-z0-9#]/i.test(decodeEntities(html, () => " "))) return null;
   const pieces: HtmlPiece[] = [];
-  let text = 0; // where the text begins that is not in a piece yet
-  let commentsEnd = true; // false once a comment has no end: then no later one has
-  const endless = new Set<number>();
-  for (let at = html.indexOf("<"); at !== -1; at = html.indexOf("<", at)) {
-    // As in HTML, a `<` before anything else than a name, `/`, `!` or `?` is text.
-    if (!/[a-z/!?]/i.test(html[at + 1] ?? "")) {
-      at += 1;
+  const open: string[] = [];
+  PIECE.lastIndex = 0;
+  for (let at = 0; at < html.length; at = PIECE.lastIndex) {
+    const found = PIECE.exec(html);
+    if (!found) return null;
+    const [raw, slash, tagName, attributes, empty] = found;
+    if (tagName === undefined) {
+      pieces.push({ raw, written: escapeText(decodeEntities(raw)), tag: null });
       continue;
     }
-    const comment = html.startsWith("<!--", at);
-    let end = !comment ? tagEnd(html, at, endless) : commentsEnd ? commentEnd(html, at) : -1;
-    if (end === -1) {
-      // Only this one is broken: the next `>` ends it, and those behind it are read as ever.
-      if (comment) commentsEnd = false;
-      end = html.indexOf(">", at) + 1;
-      if (end === 0) break; // no `>` follows, so no other tag does either
-    }
-    if (at > text) pieces.push({ raw: html.slice(text, at), tag: null });
-    const raw = html.slice(at, end);
-    const closing = raw[1] === "/";
-    const name = raw.slice(closing ? 2 : 1, -1).split(/[\s/]/, 1)[0].toLowerCase();
-    pieces.push({ raw, tag: { name, closing } });
-    text = at = end;
+    const name = tagName.toLowerCase();
+    const closing = slash === "/";
+    if (NO_TEXT_TAGS.has(name)) return null;
+    if (closing ? attributes !== "" || empty !== "" || open.pop() !== name : empty !== "" && !VOID_TAGS.has(name)) return null;
+    if (!closing && !VOID_TAGS.has(name)) open.push(name);
+    const written = decodeEntities(raw, (char) => (char === '"' ? "&quot;" : char === "'" ? "&#39;" : escapeText(char)));
+    pieces.push({ raw, written, tag: { name, closing } });
   }
-  if (text < html.length) pieces.push({ raw: html.slice(text), tag: null });
-  return pieces;
+  return open.length === 0 ? pieces : null;
 }
 
 /** The blocks whose end is the end of a line. A code block is a <pre> without a
@@ -272,62 +264,59 @@ function readHtml(html: string): HtmlPiece[] {
  *  own end adds no line. */
 const LINE_BLOCKS = new Set(["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre"]);
 
-const NAMED_SPACES: Record<string, string> = { nbsp: "\u00a0", ensp: "\u2002", emsp: "\u2003", thinsp: "\u2009" };
-
-/** The text with its white space that is written as an entity, by name or by number,
- *  as the character itself. Every other entity stays. */
-function withSpacesDecoded(text: string): string {
-  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{1,6}));/gi, (entity, decimal, hex, name) => {
-    if (name) return NAMED_SPACES[name.toLowerCase()] ?? entity;
-    const char = String.fromCharCode(decimal ? Number(decimal) : parseInt(hex, 16));
-    return char.trim() ? entity : char;
-  });
-}
-
 // LIVE-SMOKE-PROVEN (real Plane CE round-trip): Plane CE public API v1 persists
 // the rich-text `description_html` and returns NEITHER `description_stripped` NOR
 // `description` on read; a plain `description` sent on write is dropped. So the
 // connector's authoritative status/deps metadata block must ride in
 // `description_html` and be recovered by stripping that HTML back to plain text
 // (its sentinels are plain text inside <p>/<div>, so tag-stripping recovers them).
-// Deterministic + total.
-function stripHtmlToText(html: string | null | undefined): string {
-  if (!html) return "";
+// Deterministic + total: a text that is not plain, well-formed HTML is stripped as
+// well, each `<` with a name behind it up to the next `>`.
+function stripHtmlToText(html: string, pieces: HtmlPiece[] | null): string {
   // The end of a block and a line break -> a newline (so paragraph structure
   // survives); every other tag is dropped.
-  const text = readHtml(html)
-    .map(({ raw, tag }) => {
-      if (!tag) return raw;
-      return tag.name === "br" || (tag.closing && LINE_BLOCKS.has(tag.name)) ? "\n" : "";
-    })
-    .join("");
-  return withSpacesDecoded(text)
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    // Decode &amp; LAST — it is the exact inverse of textToHtml, which escapes `&`
-    // first. Decoding it FIRST would double-decode literal user text: a body that
-    // literally contains "&lt;" is escaped on write to "&amp;lt;", and an
-    // amp-first pass would turn it back into "<". Amp-last makes textToHtml ->
-    // stripHtmlToText a faithful round-trip for `&`, `<`, `>` AND for entity-like
-    // literal text a caller may have typed.
-    .replace(/&amp;/gi, "&")
-    // Empty lines and spaces inside stay as they are: a text that is read here and
-    // written again must not lose them. The write removes only those at both ends.
-    .trim();
+  const lineEnd = (name: string, closing: boolean) =>
+    name === "br" || (closing && LINE_BLOCKS.has(name)) ? "\n" : "";
+  let text: string;
+  if (pieces) {
+    text = pieces.map(({ raw, tag }) => (tag ? lineEnd(tag.name, tag.closing) : raw)).join("");
+  } else {
+    const last = html.lastIndexOf(">") + 1; // behind it no tag ends, so none is looked for
+    text =
+      html.slice(0, last).replace(/<([a-z/!?][^>]*)>/gi, (_tag, inner: string) => {
+        const closing = inner[0] === "/";
+        return lineEnd(inner.slice(closing ? 1 : 0).split(/[\s/]/, 1)[0].toLowerCase(), closing);
+      }) + html.slice(last);
+  }
+  // One pass over the entities is the exact inverse of textToHtml, also for text
+  // that looks like an entity: "&amp;lt;" is "&lt;".
+  // Empty lines and spaces inside stay as they are: a text that is read here and
+  // written again must not lose them. The write removes only those at both ends.
+  return decodeEntities(text).trim();
 }
+
+/** Something a person can read: a letter, a digit or a sign, so no kind of space. */
+const WORDS = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
+/** The plain copy of the description that some Plane builds still emit, or "". */
+function plainCopy(raw: PlaneWorkItem): string {
+  return [raw.description_stripped, raw.description].find((v): v is string => typeof v === "string" && v.trim().length > 0) ?? "";
+}
+
+/** The words of the rich text, or null when it holds none or cannot be read for sure. */
+function richWords(raw: PlaneWorkItem): string | null {
+  const html = raw.description_html ?? "";
+  const pieces = readHtml(html);
+  const text = pieces && stripHtmlToText(html, pieces);
+  return text && WORDS.test(text) ? text : null;
+}
+
 /** Recover the connector's plain-text description from the rich text, the form
- *  that keeps the line breaks. The plain copy some Plane builds still emit
- *  (`description_stripped` / `description`) may have lost them, so that the
- *  metadata block reads "status: donedeps:"; it is used only when the rich
- *  text of the item holds no words. */
+ *  that keeps the line breaks. The plain copy may have lost them, so that the
+ *  metadata block reads "status: donedeps:"; it is used when the rich text holds no
+ *  words or cannot be read for sure. Without a plain copy the rich text is all there is. */
 function readDescription(raw: PlaneWorkItem): string {
-  const rich = stripHtmlToText(raw.description_html);
-  if (rich) return rich;
-  return (
-    [raw.description_stripped, raw.description].find(
-      (v): v is string => typeof v === "string" && v.trim().length > 0,
-    ) ?? ""
-  );
+  return richWords(raw) ?? (plainCopy(raw) || stripHtmlToText(raw.description_html ?? "", null));
 }
 /** Wrap the connector's plain-text description as HTML Plane will persist AND
  *  strip back cleanly: one <p> per SOURCE line, blank lines kept as empty
@@ -340,10 +329,7 @@ export function textToHtml(text: string): string {
   return text
     .split("\n")
     .map((line) => {
-      const escaped = line
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
+      const escaped = escapeText(line);
       return escaped.length > 0 ? `<p>${escaped}</p>` : "<p></p>";
     })
     .join("");
@@ -869,39 +855,38 @@ const WRITTEN_BLOCK =
 /** Four paragraphs, each its tag, its text and its end. */
 const WRITTEN_BLOCK_PIECES = 12;
 
-/** A paragraph without its attributes: Plane's own editor puts
- *  class="editor-paragraph-block" on every paragraph. All else as it is stored. */
-function withoutParagraphAttributes({ raw, tag }: HtmlPiece): string {
-  return tag?.name === "p" && raw.startsWith("<p") ? "<p>" : raw;
+/** The start of a paragraph. Its attributes are left aside: Plane's own editor puts
+ *  class="editor-paragraph-block" on every one. */
+function isParagraph({ raw, tag }: HtmlPiece): boolean {
+  return tag?.name === "p" && raw.startsWith("<p");
 }
 
-/** The text inside the one <div> that stands around the whole, else the text itself:
+/** The pieces inside the one <div> that stands around the whole, else all of them:
  *  in `<div>a</div><div>b</div>` the first and the last tag are no pair. */
-function insideWholeDiv(html: string): string {
-  const pieces = readHtml(html);
-  if (pieces.length < 2 || pieces[0].raw !== "<div>" || pieces[pieces.length - 1].raw !== "</div>") return html;
-  const inner = pieces.slice(1, -1);
+function insideWholeDiv(pieces: HtmlPiece[]): HtmlPiece[] {
+  if (pieces[0]?.raw !== "<div>") return pieces;
   let open = 0;
-  for (const { tag } of inner) {
-    if (tag?.name !== "div") continue;
-    open += tag.closing ? -1 : 1;
-    if (open < 0) return html;
-  }
-  return open === 0 ? inner.map(({ raw }) => raw).join("") : html;
+  const end = pieces.findIndex(({ tag }) => {
+    if (tag?.name === "div") open += tag.closing ? -1 : 1;
+    return open === 0;
+  });
+  return end === pieces.length - 1 ? pieces.slice(1, -1) : pieces;
 }
 
-/** Stored HTML in the form the connector writes. Taken off is only what Plane
- *  adds: the attributes of paragraphs, one <div> around the whole, and an entity
- *  for white space, as `&nbsp;` for a no-break space. */
-function asWritten(html: string | null | undefined): string {
-  return withSpacesDecoded(readHtml(insideWholeDiv(html ?? "")).map(withoutParagraphAttributes).join(""));
+/** Stored HTML in the form the connector writes, or null when it cannot be compared.
+ *  Taken off is only what Plane adds: the attributes of paragraphs, one <div> around
+ *  the whole, and the entity for a character, as `&nbsp;` for a no-break space. */
+function asWritten(html: string): string | null {
+  const pieces = readHtml(html);
+  return pieces && insideWholeDiv(pieces).map((piece) => (isParagraph(piece) ? "<p>" : piece.written)).join("");
 }
 
 /** The metadata block of a stored description with its status and dependencies. It
  *  stands at the very end: what a person wrote below it would be lost with a new text.
- *  Null unless it is exactly what the connector writes for these two, with only
- *  the attributes of its paragraphs left aside: a block that is incomplete, there
- *  twice, changed by hand or not at the end is never changed further. Its
+ *  Null when the text cannot be compared, and unless the block is exactly what the
+ *  connector writes for these two, with only the attributes of its paragraphs left
+ *  aside: a block that is incomplete, there twice, changed by hand or not at the end
+ *  is never changed further. Its
  *  dependencies are read as everywhere else, so one that this reading drops or
  *  alters is not what the connector writes. The markers are counted in
  *  the text as well, where every tool looks for them: formatting inside a second
@@ -910,10 +895,12 @@ function readWrittenBlock(
   raw: PlaneWorkItem,
 ): { start: number; end: number; status: PmWorkItemStatusLocal; dependsOn: string[] } | null {
   const html = raw.description_html ?? "";
-  const whole = insideWholeDiv(html);
+  const pieces = readHtml(html);
+  if (!pieces) return null;
+  const whole = insideWholeDiv(pieces);
   const once = (token: string) => [html, readDescription(raw)].every((text) => text.split(token).length === 2);
-  const block = readHtml(whole).slice(-WRITTEN_BLOCK_PIECES);
-  const written = block.map(withoutParagraphAttributes).join("");
+  const block = whole.slice(-WRITTEN_BLOCK_PIECES);
+  const written = block.map((piece) => (isParagraph(piece) ? "<p>" : piece.raw)).join("");
   const found = once(META_OPEN) && once(META_CLOSE) ? WRITTEN_BLOCK.exec(written) : null;
   if (!found) return null;
   const status = parseMetaStatus(`${META_STATUS_LABEL} ${found[1]}`);
@@ -921,7 +908,7 @@ function readWrittenBlock(
   const dependsOn = parseMetaDeps(`${META_DEPS_LABEL} ${deps}`);
   if (status === null) return null;
   if (textToHtml(composeMetaBlock(status, dependsOn)) !== written) return null;
-  const end = (whole === html ? 0 : "<div>".length) + whole.length;
+  const end = html.length - (whole === pieces ? 0 : "</div>".length);
   const length = block.reduce((sum, { raw }) => sum + raw.length, 0);
   return { start: end - length, end, status, dependsOn };
 }
@@ -976,7 +963,9 @@ function fieldsPatch(
   if (!block) {
     throw new PlaneWorkStoreError(
       "conflict",
-      `the status block in the text of work item ${raw.id} is missing or not in the form this connector writes; nothing was changed`,
+      readHtml(html)
+        ? `the status block in the text of work item ${raw.id} is missing or not in the form this connector writes; nothing was changed`
+        : `the text of work item ${raw.id} holds HTML this connector cannot read for sure; nothing was changed`,
     );
   }
   const status = fields.status ?? block.status;
@@ -1159,7 +1148,8 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // key. A field the PATCH left out can be lost as well as one it carried. The
     // title is compared as stored, with what a person wrote in it. The
     // description is compared with the one sent, or else with the one read before;
-    // when the rich text holds no words, the plain description is compared too.
+    // when the rich text holds no words or cannot be read for sure, the plain
+    // description is compared too.
     const expected = {
       naturalKey: current.naturalKey,
       startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
@@ -1169,16 +1159,25 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       (field) => (landed[field] ?? null) !== expected[field],
     );
     if (back.name !== (patch.name ?? raw.name)) lost.push("title");
-    if (
-      asWritten(back.description_html) !== asWritten((patch.description_html as string | undefined) ?? raw.description_html) ||
-      (!stripHtmlToText(back.description_html) && readDescription(back) !== readDescription(raw))
-    ) {
-      lost.push("description");
-    }
+    // The same to the letter is unchanged, whatever it holds. Else both have to be
+    // texts that can be compared.
+    const sent = (patch.description_html as string | undefined) ?? raw.description_html ?? "";
+    const stored = back.description_html ?? "";
+    const [expectedText, storedText] = [asWritten(sent), asWritten(stored)];
+    const comparable = stored === sent || (expectedText !== null && storedText !== null);
+    const plainLost =
+      patch.description_html === undefined && richWords(back) === null && plainCopy(back) !== plainCopy(raw);
+    if ((stored !== sent && comparable && expectedText !== storedText) || plainLost) lost.push("description");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",
         `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
+      );
+    }
+    if (!comparable) {
+      throw new PlaneWorkStoreError(
+        "write_verification",
+        `Plane took the change of work item ${input.id}, but it cannot be proven that its description is as it should be: the stored text is not the one that was expected, and it holds HTML this connector does not compare`,
       );
     }
     return { item: landed, updated: true };
