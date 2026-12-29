@@ -246,15 +246,26 @@ function readDescription(raw: PlaneWorkItem): string {
  *  paragraph, list item, heading or cell is one line, however deep it is nested;
  *  an empty paragraph is an empty line. */
 function exactText(html: string): string {
-  const block = "(?:p|div|h[1-6]|ul|ol|li|blockquote|pre|table|thead|tbody|tfoot|tr|td|th)";
-  return html
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(new RegExp(`<(?!/?${block}\\b)[^>]+>`, "gi"), "")
+  let text = html.replace(/<br\s*\/?>/gi, "\n");
+  // Tags are removed to a fixpoint, as in stripHtmlToText: first those that end
+  // no line, then the rest.
+  for (let prev = ""; prev !== text; ) {
+    prev = text;
+    text = text.replace(
+      /<(?!\/?(?:p|div|h[1-6]|ul|ol|li|blockquote|pre|table|thead|tbody|tfoot|tr|td|th)\b)[^>]+>/gi,
+      "",
+    );
+  }
+  text = text
     // Text right before the start of a block is a line of its own.
     .replace(/([^>\n])(?=<[a-z])/gi, "$1\n")
     // Blocks that end together end one line.
-    .replace(/<\/[a-z0-9]+\s*>(?:\s*<\/[a-z0-9]+\s*>)*/gi, "\n")
-    .replace(/<[^>]+>/g, "")
+    .replace(/<\/[a-z0-9]+\s*>(?:\s*<\/[a-z0-9]+\s*>)*/gi, "\n");
+  for (let prev = ""; prev !== text; ) {
+    prev = text;
+    text = text.replace(/<[^>]+>/g, "");
+  }
+  return text
     .replace(/\n$/, "")
     .replace(/&nbsp;/g, "\u00a0")
     .replace(/&lt;/g, "<")
