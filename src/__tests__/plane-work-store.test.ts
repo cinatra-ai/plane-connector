@@ -1347,7 +1347,7 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
  *  PATCH that changes only the fields it is sent. */
 function statefulPlane(
   items: Array<Record<string, unknown>>,
-  opts: { drop?: string; clears?: string } = {},
+  opts: { drop?: string; clears?: string; stores?: (html: string) => string } = {},
 ) {
   const writes: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
@@ -1361,6 +1361,7 @@ function statefulPlane(
         if (field !== opts.drop) target[field] = value;
       }
       if (opts.clears) target[opts.clears] = null;
+      if (opts.stores) target.description_html = opts.stores(String(target.description_html));
       return jsonResponse(200, target);
     }
     if (url.includes("/work-items/?")) return jsonResponse(200, { results: items, next_page_results: false });
@@ -1438,12 +1439,12 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(value.item).toMatchObject({ status: "in_progress", assigneeIds: ["member-1"], dependsOn: ["proj1/plan"] });
   });
 
-  // Breaks if a title, text, dependencies, status, assignees or comments become
-  // settable through the tool. The date beside the field is a valid change, so
-  // only the field itself can cause the refusal.
-  it("a title, body, dependency, status, assignee or comment field is refused with no Plane call", async () => {
+  // Breaks if dependencies, assignees or comments become settable through the
+  // tool. The date beside the field is a valid change, so only the field itself
+  // can cause the refusal.
+  it("a dependency, assignee or comment field is refused with no Plane call", async () => {
     const writes = statefulPlane([storedItem()]);
-    const extras = { title: "t", body: "b", dependsOn: [], status: "done", assigneeIds: [], comment: "x" };
+    const extras = { dependsOn: [], assigneeIds: [], comment: "x" };
     for (const [field, extra] of Object.entries(extras)) {
       const { isError, value } = await update({ naturalKey: KEY, dueDate: "2026-07-20", [field]: extra });
       expect(isError).toBe(true);
@@ -1502,7 +1503,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       expect(isError).toBe(true);
       expect(value.error).toEqual({
         code: "validation",
-        message: "name at least one date to change: startDate or dueDate",
+        message: "name at least one field to change: title, body, status, startDate or dueDate",
       });
     }
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1630,9 +1631,309 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const tool = tools.get("plane_work_item_update")!;
     const ok = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-20" }));
     expect(ok.structuredContent.updated).toBe(true);
-    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-25", status: "done" }));
+    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-25", assigneeIds: [] }));
     expect(refused.structuredContent.error.code).toBe("validation");
-    expect(refused.structuredContent.error.message).toMatch(/Unrecognized key.*status/);
+    expect(refused.structuredContent.error.message).toMatch(/Unrecognized key.*assigneeIds/);
     expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }]);
+  });
+
+  // Breaks if a new title loses the key, or sends the text along with it.
+  it("a new title is sent alone and keeps the key (cinatra#7957)", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, title: " Build it weekly " });
+    expect(writes.map((w) => w.body)).toEqual([{ name: "Build it weekly [cinatra-work:proj1/build]" }]);
+    expect(value.item).toMatchObject({ naturalKey: KEY, title: "Build it weekly", body: "Do the build", status: "in_progress" });
+  });
+
+  // Breaks if a new text drops or resets the stored status or dependencies.
+  it("a new body replaces the text and keeps status and dependencies (cinatra#7957)", async () => {
+    const writes = statefulPlane([storedItem()]);
+    const args = { naturalKey: KEY, body: "Every Monday\n08:00 <Europe/Berlin>" };
+    const { value } = await update(args);
+    expect(writes.map((w) => Object.keys(w.body))).toEqual([["description_html"]]);
+    expect(writes[0].body.description_html).not.toContain("Do the build");
+    expect(value.item).toMatchObject({
+      body: "Every Monday\n08:00 <Europe/Berlin>",
+      status: "in_progress",
+      dependsOn: ["proj1/plan"],
+      assigneeIds: ["member-1"],
+    });
+    expect((await update(args)).value.updated).toBe(false);
+    expect(writes).toHaveLength(1);
+  });
+
+  // Breaks if a closed item cannot be opened again, or if opening it rebuilds
+  // the rich text a person wrote.
+  it.each(["done", "cancelled"])("status todo opens a %s item and changes nothing else in its text (cinatra#7957)", async (closed) => {
+    const html = String(storedItem().description_html).replace("in_progress", closed);
+    const writes = statefulPlane([storedItem({ description_html: html })]);
+    const { value } = await update({ naturalKey: KEY, status: "todo" });
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: html.replace(closed, "todo") }]);
+    expect(value).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan"] } });
+  });
+
+  // Breaks if the tool closes an item or sets a working status.
+  it.each(["done", "cancelled", "backlog", "in_progress", "blocked"])("status %s is refused with no Plane call (cinatra#7957)", async (status) => {
+    statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, status });
+    expect(value.error.code).toBe("validation");
+    expect(value.error.message).toMatch(/^status: Invalid/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Breaks if an item a person made in Plane, which carries no key, is changed.
+  it("an item without the key is never changed, also when its title names the key (cinatra#7957)", async () => {
+    const writes = statefulPlane([storedItem({ name: "Build the thing proj1/build" })]);
+    const { value } = await update({ naturalKey: KEY, title: "New", body: "New", status: "todo" });
+    expect(value.error.code).toBe("not_found");
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if a text could forge the key marker or the status block.
+  it.each([
+    { title: "x [cinatra-work:proj1/other]" },
+    { title: "x [cinatra:run1]" },
+    { body: "x [cinatra:run1]" },
+    { body: "[cinatra-work-store] status: done" },
+  ])("a reserved token is refused (%o), with no write (cinatra#7957)", async (fields) => {
+    const writes = statefulPlane([storedItem()]);
+    const { value } = await update({ naturalKey: KEY, ...fields });
+    expect(value.error.code).toBe("validation");
+    expect(value.error.message).toMatch(/connector-reserved token/);
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if line breaks or spaces are folded before the texts are compared.
+  it("a text that differs only in a line break or in spaces is written, and must be read back (cinatra#7957)", async () => {
+    for (const body of ["Do the\nbuild", "Do the\n\nbuild", "Do  the build"]) {
+      const writes = statefulPlane([storedItem()]);
+      const first = await update({ naturalKey: KEY, body });
+      expect(first.value).toMatchObject({ updated: true, item: { body } });
+      expect((await update({ naturalKey: KEY, body })).value.updated).toBe(false);
+      expect(writes).toHaveLength(1);
+      statefulPlane([storedItem()], { drop: "description_html" });
+      expect((await update({ naturalKey: KEY, body })).value.error.code).toBe("write_verification");
+    }
+    // A text with the line breaks of Windows is the same text.
+    statefulPlane([storedItem()]);
+    expect((await update({ naturalKey: KEY, body: "a\r\nb" })).value.item.body).toBe("a\nb");
+    expect((await update({ naturalKey: KEY, body: "a\r\nb" })).value.updated).toBe(false);
+  });
+
+  // Breaks if a build of Plane that also answers the text without its line
+  // breaks makes every text with a line break look changed.
+  it("the stored rich text counts, not Plane's plain copy of it (cinatra#7957)", async () => {
+    const writes = statefulPlane([withPlainCopy(`<p>Do the</p><p>build</p><p></p>${BLOCK}`)]);
+    expect((await update({ naturalKey: KEY, body: "Do the\nbuild" })).value.updated).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if the tool takes an item out of the work a person is doing.
+  it.each(["backlog", "in_progress", "blocked"])("status todo on a %s item is refused, with no write (cinatra#7957)", async (held) => {
+    const html = String(storedItem().description_html).replace("in_progress", held);
+    const writes = statefulPlane([storedItem({ description_html: html })]);
+    const { value } = await update({ naturalKey: KEY, status: "todo", title: "New" });
+    expect(value.error).toEqual({
+      code: "conflict",
+      message: `work item wi-9 is not closed (its status is ${held}); status todo only opens a closed item again; nothing was changed`,
+    });
+    expect(writes).toEqual([]);
+  });
+
+  it("status todo on a todo item is no change (cinatra#7957)", async () => {
+    const html = String(storedItem().description_html).replace("in_progress", "todo");
+    const writes = statefulPlane([storedItem({ description_html: html })]);
+    expect((await update({ naturalKey: KEY, status: "todo" })).value.updated).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  // Plane 1.3.1 puts the paragraphs it is sent into one <div> and writes a
+  // no-break space as an entity. It changes nothing else in them.
+  const asPlaneKeeps = (html: string) =>
+    `<div>${html.replace(/^<div>|<\/div>$/g, "")}</div>`.replace(/\u00a0/g, "&nbsp;");
+  const BLOCK = "<p>[cinatra-work-store]</p><p>status: in_progress</p><p>deps: proj1/plan</p><p>[/cinatra-work-store]</p>";
+
+  // Breaks if a text is compared after its line breaks or spaces were folded:
+  // the change would count as none, or its loss would not be noticed.
+  it.each([
+    ["one more empty line", "a\n\nb", "a\n\n\nb", "<p>a</p><p></p><p></p><p>b</p>"],
+    ["one empty line less", "a\n\n\nb", "a\n\nb", "<p>a</p><p></p><p>b</p>"],
+    ["spaces at the end of a line", "a\nb", "a  \nb", "<p>a  </p><p>b</p>"],
+    ["a tab at the end of a line", "a\nb", "a\t\nb", "<p>a\t</p><p>b</p>"],
+    ["a line of spaces", "a\n\nb", "a\n  \nb", "<p>a</p><p>  </p><p>b</p>"],
+    ["an indented line", "a\nb", "a\n  b", "<p>a</p><p>  b</p>"],
+    ["a no-break space", "a b", "a\u00a0b", "<p>a\u00a0b</p>"],
+  ])("%s is a change: it is written once, and its loss is noticed (cinatra#7957)", async (_what, from, to, html) => {
+    const holding = () => {
+      const lines = from.split("\n").map((line) => `<p>${line}</p>`).join("");
+      return [storedItem({ description_html: `<div>${lines}<p></p>${BLOCK}</div>` })];
+    };
+    const writes = statefulPlane(holding(), { stores: asPlaneKeeps });
+    expect((await update({ naturalKey: KEY, body: from })).value.updated).toBe(false);
+    expect((await update({ naturalKey: KEY, body: to })).value.updated).toBe(true);
+    expect((await update({ naturalKey: KEY, body: to })).value.updated).toBe(false);
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: `${html}<p></p>${BLOCK}` }]);
+
+    statefulPlane(holding(), { drop: "description_html" });
+    expect((await update({ naturalKey: KEY, body: to })).value.error).toEqual({
+      code: "write_verification",
+      message: "Plane does not hold work item wi-9 as it should after the change: description",
+    });
+  });
+
+  // Breaks if a change of another field no longer notices that the text
+  // beside it lost an empty line.
+  it("a new title whose write folds the text's empty lines is write_verification (cinatra#7957)", async () => {
+    statefulPlane([storedItem({ description_html: `<p>a</p><p></p><p></p><p>b</p><p></p>${BLOCK}` })], {
+      stores: (html) => html.replace("<p></p><p></p>", "<p></p>"),
+    });
+    const { value } = await update({ naturalKey: KEY, title: "New" });
+    expect(value.error).toEqual({
+      code: "write_verification",
+      message: "Plane does not hold work item wi-9 as it should after the change: description",
+    });
+  });
+
+  // Breaks if a formatted text counts as the plain text with the same words: a
+  // line break in it could be missed, and the text would never be written.
+  it.each([
+    ['a line break with a class', '<p>a<br class="break">b</p>', "ab"],
+    ["a line break with a class", '<p>a<br class="break">b</p>', "a\nb"],
+    ["bold text", "<p><b>Old</b></p>", "Old"],
+    ["a list", "<ul><li><p>ring Ann</p></li></ul>", "ring Ann"],
+  ])("%s (%s) is replaced by the text as it was given (%j), once (cinatra#7957)", async (_what, held, body) => {
+    const writes = statefulPlane([storedItem({ description_html: `${held}<p></p>${BLOCK}` })], { stores: asPlaneKeeps });
+    expect((await update({ naturalKey: KEY, body })).value).toMatchObject({ updated: true, item: { body } });
+    expect((await update({ naturalKey: KEY, body })).value.updated).toBe(false);
+    const lines = body.split("\n").map((line) => `<p>${line}</p>`).join("");
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: `${lines}<p></p>${BLOCK}` }]);
+  });
+
+  // Breaks if text below the block is left out of the comparison.
+  it("a new body also replaces text a person wrote below the block (cinatra#7957)", async () => {
+    const writes = statefulPlane([storedItem({ description_html: `<p>Old</p><p></p>${BLOCK}<p>below</p>` })]);
+    expect((await update({ naturalKey: KEY, body: "Old" })).value.updated).toBe(true);
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: `<p>Old</p><p></p>${BLOCK}` }]);
+  });
+
+  // Breaks if the status or the dependencies are read from the plain copy of a
+  // build of Plane that answers it without line breaks: "in_progressdeps:".
+  const withPlainCopy = (html: string) =>
+    storedItem({ description_html: html, description_stripped: html.split(/<[^>]*>/).join("") });
+  it("a new body is written although Plane also answers a plain copy without line breaks (cinatra#7957)", async () => {
+    const writes = statefulPlane([withPlainCopy(`<p>Old</p><p></p>${BLOCK}`)]);
+    const { value } = await update({ naturalKey: KEY, body: "New" });
+    expect(value).toMatchObject({
+      updated: true,
+      item: { body: "New", status: "in_progress", dependsOn: ["proj1/plan"] },
+    });
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: `<p>New</p><p></p>${BLOCK}` }]);
+  });
+  it.each(["done", "cancelled"])("status todo opens a %s item with such a plain copy (cinatra#7957)", async (closed) => {
+    const html = `<p>Old</p><p></p>${BLOCK}`;
+    const writes = statefulPlane([withPlainCopy(html.replace("in_progress", closed))]);
+    const { value } = await update({ naturalKey: KEY, status: "todo" });
+    expect(value).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan"] } });
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: html.replace("in_progress", "todo") }]);
+  });
+
+  // Breaks if a lost block is read as "backlog, no dependencies": on an item
+  // that holds exactly these, its loss would be reported as success.
+  const EMPTY_BLOCK = "<p>[cinatra-work-store]</p><p>status: backlog</p><p>deps: </p><p>[/cinatra-work-store]</p>";
+  it.each([
+    ["the block", EMPTY_BLOCK],
+    ["its status", "<p>status: backlog</p>"],
+    ["its dependencies field", "<p>deps: </p>"],
+    ["its end", "<p>[/cinatra-work-store]</p>"],
+  ])("a write that loses %s of a backlog item without dependencies is write_verification (cinatra#7957)", async (_what, part) => {
+    for (const fields of [{ title: "New" }, { dueDate: "2026-07-20" }, { body: "New" }]) {
+      statefulPlane([storedItem({ description_html: `<p>Old</p><p></p>${EMPTY_BLOCK}` })], {
+        stores: (html) => html.replace(part, ""),
+      });
+      const { value } = await update({ naturalKey: KEY, ...fields });
+      expect(value.error).toEqual({
+        code: "write_verification",
+        message: `Plane does not hold work item wi-9 as it should after the change: description`,
+      });
+    }
+  });
+
+  // Plane 1.3.1's own editor writes this class on every paragraph of a text a
+  // person has edited (packages/editor/src/core/extensions/starter-kit.ts).
+  const asPlaneEdits = (html: string) => html.replace(/<p>/g, '<p class="editor-paragraph-block">');
+
+  // Breaks if an item can no longer be changed once a person has edited it in
+  // Plane, or if the form of Plane's editor counts as another text.
+  it.each(["proj1/plan", ""])("an item edited in Plane's own editor, dependencies %j: text and status are changed (cinatra#7957)", async (deps) => {
+    const block = (status: string) => BLOCK.replace("in_progress", status).replace("proj1/plan", deps);
+    const holding = (status: string) => [storedItem({ description_html: asPlaneEdits(`<p>Old</p><p></p>${block(status)}`) })];
+    const dependsOn = deps ? [deps] : [];
+
+    let writes = statefulPlane(holding("done"), { stores: asPlaneKeeps });
+    expect((await update({ naturalKey: KEY, body: "Old" })).value.updated).toBe(false);
+    expect((await update({ naturalKey: KEY, body: "New" })).value).toMatchObject({ item: { body: "New", status: "done", dependsOn } });
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: `<p>New</p><p></p>${block("done")}` }]);
+
+    writes = statefulPlane(holding("done"), { stores: asPlaneKeeps });
+    expect((await update({ naturalKey: KEY, status: "todo" })).value).toMatchObject({ item: { body: "Old", status: "todo", dependsOn } });
+    expect(writes.map((w) => w.body)).toEqual([{ description_html: asPlaneEdits("<p>Old</p><p></p>") + block("todo") }]);
+  });
+
+  // Breaks if a block that is not the connector's own is read with a default or
+  // patched: it would be written into the item, or a success would be reported
+  // for a status that did not change.
+  const DONE = BLOCK.replace("in_progress", "done");
+  it.each([
+    ["no block", "<p>Only text</p>"],
+    ["no closing marker, and text below", `${DONE.replace("<p>[/cinatra-work-store]</p>", "")}<p>ring Ann</p>`],
+    ["no opening marker", DONE.replace("<p>[cinatra-work-store]</p>", "")],
+    ["no status", DONE.replace("<p>status: done</p>", "")],
+    ["no dependencies field", DONE.replace("<p>deps: proj1/plan</p>", "")],
+    ["an unknown status", DONE.replace("done", "finished")],
+    ["the status twice", DONE.replace("<p>status: done</p>", "<p>status: done</p><p>status: done</p>")],
+    ["the block twice", DONE + DONE],
+    ["a second block whose markers are partly bold", DONE + DONE.replace(/cinatra-work-store/g, "<strong>cinatra-work-store</strong>")],
+    ["a partly bold marker in the text below", `${DONE}<p>see [<strong>cinatra-work-store</strong>]</p>`],
+    ["a partly bold closing marker in the text above", `<p>see [/<em>cinatra</em>-work-store]</p>${DONE}`],
+    ["a line added", DONE.replace("<p>deps", "<p>ring Ann</p><p>deps")],
+    ["an empty line added", DONE.replace("<p>deps", "<p></p><p>deps")],
+    ["the fields in one paragraph", DONE.replace("</p><p>deps", "<br>deps")],
+    ["another space", DONE.replace("status: done", "status:&nbsp;done")],
+    ["an entity the connector does not write", DONE.replace("proj1/plan", "proj1/&quot;plan&quot;")],
+    ["the status in a span whose title names it too", DONE.replace("status: done", '<span title="status: done">status: done</span>')],
+    ["a bold status", DONE.replace("status: done", "status: <strong>done</strong>")],
+    ["a linked dependency", DONE.replace("proj1/plan", '<a href="http://localhost">proj1/plan</a>')],
+    ["a list instead of paragraphs", DONE.replace(/<p>/g, "<li>").replace(/<\/p>/g, "</li>")],
+    ["another tag that begins with p", DONE.replace("<p>status: done</p>", "<pre>status: done</pre>")],
+  ])("a new body and status todo are refused on an item with %s, with no write (cinatra#7957)", async (_what, html) => {
+    const writes = statefulPlane([storedItem({ description_html: `<p>Old</p><p></p>${html}` })]);
+    for (const fields of [{ body: "New" }, { status: "todo" }, { status: "todo", body: "New", title: "New", dueDate: "2026-07-20" }]) {
+      expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual({
+        code: "conflict",
+        message:
+          "the status block in the text of work item wi-9 is missing or not in the form this connector writes; nothing was changed",
+      });
+    }
+    expect(writes).toEqual([]);
+  });
+  // Breaks if an item without a block can no longer get a new date or title.
+  it("a new title and date on an item without a block are written, and its text stays (cinatra#7957)", async () => {
+    const writes = statefulPlane([storedItem({ description_html: "<p>Only text</p>" })]);
+    const { value } = await update({ naturalKey: KEY, title: "New", dueDate: "2026-07-20" });
+    expect(value).toMatchObject({ updated: true, item: { title: "New", dueDate: "2026-07-20", body: "Only text" } });
+    expect(writes.map((w) => Object.keys(w.body).sort())).toEqual([["name", "target_date"]]);
+  });
+
+  // Breaks if success is reported for a title or a text Plane silently kept.
+  it.each([
+    [{ title: "New" }, "name", "title"],
+    [{ body: "New" }, "description_html", "description"],
+  ])("a change Plane does not persist is write_verification (%o) (cinatra#7957)", async (fields, drop, named) => {
+    statefulPlane([storedItem()], { drop });
+    const { value } = await update({ naturalKey: KEY, ...fields });
+    expect(value.error).toEqual({
+      code: "write_verification",
+      message: `Plane does not hold work item wi-9 as it should after the change: ${named}`,
+    });
   });
 });

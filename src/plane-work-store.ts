@@ -59,6 +59,7 @@ import "server-only";
 // primitive (W2's project LEASE + dispatch LEDGER are the real lock; this store
 // is single-writer per project per tick under that lease).
 
+import { TRIGGER_MARKER_PREFIX } from "./plane-connector";
 import { planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
 
 const PROVIDER_ID = "plane";
@@ -96,10 +97,13 @@ export type PmWorkItemDraftLocal = Omit<PmWorkItemLocal, "id" | "version">;
 export type PmWorkItemPatchLocal = Partial<
   Omit<PmWorkItemLocal, "id" | "naturalKey" | "version">
 >;
-/** The fields `updateWorkItemFields` may change (cinatra#6285). A field that is
- *  left out is not changed. Status, assignees and the description (body, status
- *  and dependencies) are not among them. */
+/** The fields `updateWorkItemFields` may change (cinatra#6285, cinatra#7957). A
+ *  field that is left out is not changed. The only status is `todo`, which opens
+ *  a closed item again. Assignees and dependencies are not among them. */
 export type PmWorkItemFieldsLocal = {
+  title?: string;
+  body?: string;
+  status?: "todo";
   startDate?: string;
   dueDate?: string;
 };
@@ -222,17 +226,18 @@ function stripHtmlToText(html: string | null | undefined): string {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
-/** Recover the connector's plain-text description. Prefer a NON-EMPTY
- *  provider-plain field (some Plane builds still emit `description_stripped` /
- *  `description`), else strip the rich-text `description_html` (real Plane CE
- *  returns ONLY that). The plain field must be non-EMPTY, not merely non-null: an
- *  empty-string `description_stripped`/`description` must NOT mask a populated
- *  `description_html` (that would drop the authoritative status/deps block). */
+/** Recover the connector's plain-text description from the rich text, the form
+ *  that keeps the line breaks. The plain copy some Plane builds still emit
+ *  (`description_stripped` / `description`) may have lost them, so that the
+ *  metadata block reads "status: donedeps:"; it is used only when the item
+ *  carries no rich text. */
 function readDescription(raw: PlaneWorkItem): string {
-  const plain = [raw.description_stripped, raw.description].find(
-    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  if (raw.description_html?.trim()) return stripHtmlToText(raw.description_html);
+  return (
+    [raw.description_stripped, raw.description].find(
+      (v): v is string => typeof v === "string" && v.trim().length > 0,
+    ) ?? ""
   );
-  return plain ?? stripHtmlToText(raw.description_html);
 }
 /** Wrap the connector's plain-text description as HTML Plane will persist AND
  *  strip back cleanly: one <p> per SOURCE line, blank lines kept as empty
@@ -275,10 +280,12 @@ const MARKER_PREFIX = "[cinatra-work:";
  *  description_stripped normalization — plain-text brackets, not markup). */
 const META_OPEN = "[cinatra-work-store]";
 const META_CLOSE = "[/cinatra-work-store]";
-/** Tokens the connector reserves for its own marker/metadata channels; a
- *  caller's title/body may not contain any of them (else they could inject or
- *  corrupt the authoritative metadata parse). Rejected before any write. */
-const RESERVED_TOKENS = [MARKER_PREFIX, META_OPEN, META_CLOSE];
+/** Every token the connector reserves for its own marker/metadata channels, the
+ *  trigger items' title marker included. A caller's title/body may not contain
+ *  any of them: they could inject or corrupt the authoritative metadata parse,
+ *  and an item with a trigger marker would be written over or deleted as a
+ *  trigger item. Rejected before any write. */
+const RESERVED_TOKENS = [MARKER_PREFIX, META_OPEN, META_CLOSE, TRIGGER_MARKER_PREFIX];
 
 function markerFor(naturalKey: string): string {
   return `${MARKER_PREFIX}${naturalKey}]`;
@@ -299,7 +306,7 @@ function stripTitleMarker(name: string, naturalKey: string): string {
 /** Reject caller input (title/body) that contains a connector-reserved token —
  *  otherwise a body carrying `[cinatra-work-store]` could be parsed as
  *  authoritative metadata, or corrupt the body strip. Fail-closed, pre-write. */
-function assertNoReservedTokens(draft: PmWorkItemDraftLocal): void {
+function assertNoReservedTokens(draft: { title?: string; body?: string | null }): void {
   const fields: Array<[string, string]> = [
     ["title", draft.title ?? ""],
     ["body", draft.body ?? ""],
@@ -762,11 +769,51 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
+/** The four lines of the metadata block, each a paragraph as the connector writes
+ *  it, or with attributes: Plane's own editor puts class="editor-paragraph-block"
+ *  on every paragraph. */
+const WRITTEN_BLOCK =
+  /<p(?:\s[^<>]*)?>\[cinatra-work-store\]<\/p><p(?:\s[^<>]*)?>status: ([a-z_]+)<\/p><p(?:\s[^<>]*)?>deps: ([^<>]*)<\/p><p(?:\s[^<>]*)?>\[\/cinatra-work-store\]<\/p>/;
+
+/** Stored HTML in the form the connector writes. Taken off is only what Plane
+ *  adds: the attributes of paragraphs, one <div> around the whole, and `&nbsp;`
+ *  for a no-break space. */
+function asWritten(html: string | null | undefined): string {
+  return (html ?? "")
+    .replace(/^<div>([\s\S]*)<\/div>$/, "$1")
+    .replace(/<p\s[^<>]*>/g, "<p>")
+    .replace(/&nbsp;/g, "\u00a0");
+}
+
+/** The metadata block of a stored description with its status and dependencies.
+ *  Null unless it is exactly what the connector writes for these two, with only
+ *  the attributes of its paragraphs left aside: a block that is incomplete, there
+ *  twice, or changed by hand is never changed further. The markers are counted in
+ *  the text as well, where every tool looks for them: formatting inside a second
+ *  marker hides it in the HTML only. */
+function readWrittenBlock(
+  raw: PlaneWorkItem,
+): { start: number; end: number; status: PmWorkItemStatusLocal; dependsOn: string[] } | null {
+  const html = raw.description_html ?? "";
+  const once = (token: string) => [html, readDescription(raw)].every((text) => text.split(token).length === 2);
+  const found = once(META_OPEN) && once(META_CLOSE) ? WRITTEN_BLOCK.exec(html) : null;
+  if (!found) return null;
+  const status = parseMetaStatus(`${META_STATUS_LABEL} ${found[1]}`);
+  const deps = found[2].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const dependsOn = deps === "" ? [] : deps.split("|");
+  if (status === null) return null;
+  if (textToHtml(composeMetaBlock(status, dependsOn)) !== found[0].replace(/<p\s[^<>]*>/g, "<p>")) return null;
+  return { start: found.index, end: found.index + found[0].length, status, dependsOn };
+}
+
 /** The write body that changes `raw` to the named fields, holding only the
- *  Plane fields whose value differs. It never holds `description_html`, where
- *  the body, status and dependencies are kept and where a person may have
- *  written by hand, nor `assignees`. Refuses, before any write, a date that is
- *  not a calendar date and a due date that would be before the start date. */
+ *  Plane fields whose value differs. It never holds `assignees`. It holds
+ *  `description_html`, where the body, status and dependencies are kept and
+ *  where a person may have written by hand, only for a new body (the whole
+ *  description is written anew) or a new status (the metadata block is written
+ *  anew, the rest stays). Refuses, before any write, a metadata block that is not
+ *  in the form the connector writes, a date that is not a calendar date and a due
+ *  date that would be before the start date. */
 function fieldsPatch(
   raw: PlaneWorkItem,
   current: PmWorkItemLocal,
@@ -786,6 +833,32 @@ function fieldsPatch(
   if (fields.startDate !== undefined && start !== (raw.start_date ?? null)) body.start_date = start;
   // NEVER due_date — only target_date (smoke-proven the due_date field is dropped).
   if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
+  if (fields.title !== undefined && fields.title !== current.title) {
+    body.name = composeTitle(fields.title, current.naturalKey);
+  }
+  if (fields.body === undefined && fields.status === undefined) return body;
+  const html = raw.description_html ?? "";
+  const block = readWrittenBlock(raw);
+  if (!block) {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `the status block in the text of work item ${raw.id} is missing or not in the form this connector writes; nothing was changed`,
+    );
+  }
+  const status = fields.status ?? block.status;
+  if (status !== block.status && block.status !== "done" && block.status !== "cancelled") {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `work item ${raw.id} is not closed (its status is ${block.status}); status todo only opens a closed item again; nothing was changed`,
+    );
+  }
+  if (fields.body !== undefined) {
+    const next = textToHtml(composeDescription(fields.body, status, block.dependsOn));
+    if (next !== asWritten(html)) body.description_html = next;
+  } else if (status !== block.status) {
+    body.description_html =
+      html.slice(0, block.start) + textToHtml(composeMetaBlock(status, block.dependsOn)) + html.slice(block.end);
+  }
   return body;
 }
 
@@ -913,10 +986,15 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
   },
 
   async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
-    // cinatra#6285: change ONLY the named dates. Unlike updateWorkItem, which
-    // rewrites the whole item, the PATCH holds only the dates whose value
+    // cinatra#6285: change ONLY the named fields. Unlike updateWorkItem, which
+    // rewrites the whole item, the PATCH holds only the fields whose value
     // differs, so a repeated call writes nothing.
-    const { fields } = input;
+    // Line breaks are sent as Plane keeps them: one "\n" each.
+    const fields: PmWorkItemFieldsLocal =
+      input.fields.body === undefined
+        ? input.fields
+        : { ...input.fields, body: input.fields.body.replace(/\r\n?/g, "\n") };
+    assertNoReservedTokens(fields);
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
@@ -942,17 +1020,22 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       );
     }
     const landed = toWorkItem(back);
-    // The whole expected state must read back: a named date with its new value,
-    // a date that was not named with the value read before the write, and the
-    // key. A date the PATCH left out can be lost as well as one it carried.
+    // The whole expected state must read back: a named field with its new value,
+    // a field that was not named with the value read before the write, and the
+    // key. A field the PATCH left out can be lost as well as one it carried. The
+    // description is compared with the one sent, or else with the one read before.
     const expected = {
       naturalKey: current.naturalKey,
       startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
       dueDate: fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : (current.dueDate ?? null),
+      title: fields.title ?? current.title,
     };
-    const lost = (["naturalKey", "startDate", "dueDate"] as const).filter(
+    const lost: string[] = (["naturalKey", "startDate", "dueDate", "title"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
+    if (asWritten(back.description_html) !== asWritten(patch.description_html ?? raw.description_html)) {
+      lost.push("description");
+    }
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",
