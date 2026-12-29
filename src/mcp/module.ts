@@ -181,13 +181,14 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
   // without a model calls it only on a card a person released. Which fields
   // change differs from call to call, so such a step gives the object as
   // `itemJson`, as the create step does. The handler's strict check refuses any
-  // other field, so status, assignees and comments cannot be set through it.
+  // other field and any status but `todo`, so assignees, dependencies and
+  // comments cannot be set through it, and it closes nothing.
   server.registerTool(
     "plane_work_item_update",
     {
       title: "plane_work_item_update",
       description:
-        "Changes the start and due date of a work item: the item with this `naturalKey` in the configured Plane project. Only the dates given are changed, out of `startDate` and `dueDate`. The title, the description (text, status, dependencies), assignees and comments are not changed; text and dependencies are changed in Plane itself. A date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no date to change, a day that does not exist, and a due date before the start date.",
+        "Changes the work item that carries this `naturalKey` in the configured Plane project. An item without the key, such as one a person made in Plane, is never changed. Only the fields given are changed, out of `title`, `body`, `status`, `startDate` and `dueDate`. `body` replaces the whole text of the item, also what a person wrote there. `status` can only be `todo`, which opens a closed item again; an item in the backlog, in progress or blocked is refused. Dependencies, assignees and comments are not changed. A date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, a `title` or `body` that holds one of the markers this connector uses itself, a new `title` when a person has changed the form of the stored one, a new `body` or `status` when the status block in the text is missing or was changed by hand, a day that does not exist, and a due date before the start date.",
       annotations: {
         title: "Update a Plane work item",
         readOnlyHint: false,
