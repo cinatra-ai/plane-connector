@@ -769,11 +769,13 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
-/** The four lines of the metadata block, each a paragraph as the connector writes
+/** The four lines of the metadata block at the very end of the text, only the end of
+ *  one <div> around the whole may follow: what a person wrote below the block would
+ *  be lost with a new text. Each is a paragraph as the connector writes
  *  it, or with attributes: Plane's own editor puts class="editor-paragraph-block"
  *  on every paragraph. */
 const WRITTEN_BLOCK =
-  /<p(?:\s[^<>]*)?>\[cinatra-work-store\]<\/p><p(?:\s[^<>]*)?>status: ([a-z_]+)<\/p><p(?:\s[^<>]*)?>deps: ([^<>]*)<\/p><p(?:\s[^<>]*)?>\[\/cinatra-work-store\]<\/p>/;
+  /<p(?:\s[^<>]*)?>\[cinatra-work-store\]<\/p><p(?:\s[^<>]*)?>status: ([a-z_]+)<\/p><p(?:\s[^<>]*)?>deps: ([^<>]*)<\/p><p(?:\s[^<>]*)?>\[\/cinatra-work-store\]<\/p>(?=(?:<\/div>)?$)/;
 
 /** Stored HTML in the form the connector writes. Taken off is only what Plane
  *  adds: the attributes of paragraphs, one <div> around the whole, and `&nbsp;`
@@ -788,7 +790,9 @@ function asWritten(html: string | null | undefined): string {
 /** The metadata block of a stored description with its status and dependencies.
  *  Null unless it is exactly what the connector writes for these two, with only
  *  the attributes of its paragraphs left aside: a block that is incomplete, there
- *  twice, or changed by hand is never changed further. The markers are counted in
+ *  twice, changed by hand or not at the end is never changed further. Its
+ *  dependencies are read as everywhere else, so one that this reading drops or
+ *  alters is not what the connector writes. The markers are counted in
  *  the text as well, where every tool looks for them: formatting inside a second
  *  marker hides it in the HTML only. */
 function readWrittenBlock(
@@ -800,7 +804,7 @@ function readWrittenBlock(
   if (!found) return null;
   const status = parseMetaStatus(`${META_STATUS_LABEL} ${found[1]}`);
   const deps = found[2].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-  const dependsOn = deps === "" ? [] : deps.split("|");
+  const dependsOn = parseMetaDeps(`${META_DEPS_LABEL} ${deps}`);
   if (status === null) return null;
   if (textToHtml(composeMetaBlock(status, dependsOn)) !== found[0].replace(/<p\s[^<>]*>/g, "<p>")) return null;
   return { start: found.index, end: found.index + found[0].length, status, dependsOn };
@@ -1023,7 +1027,8 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // The whole expected state must read back: a named field with its new value,
     // a field that was not named with the value read before the write, and the
     // key. A field the PATCH left out can be lost as well as one it carried. The
-    // description is compared with the one sent, or else with the one read before.
+    // description is compared with the one sent, or else with the one read before;
+    // without rich text, the plain description is.
     const expected = {
       naturalKey: current.naturalKey,
       startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
@@ -1033,7 +1038,10 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     const lost: string[] = (["naturalKey", "startDate", "dueDate", "title"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
-    if (asWritten(back.description_html) !== asWritten(patch.description_html ?? raw.description_html)) {
+    if (
+      asWritten(back.description_html) !== asWritten((patch.description_html as string | undefined) ?? raw.description_html) ||
+      (!back.description_html?.trim() && readDescription(back) !== readDescription(raw))
+    ) {
       lost.push("description");
     }
     if (lost.length > 0) {

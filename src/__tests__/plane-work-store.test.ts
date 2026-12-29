@@ -1809,11 +1809,22 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(writes.map((w) => w.body)).toEqual([{ description_html: `${lines}<p></p>${BLOCK}` }]);
   });
 
-  // Breaks if text below the block is left out of the comparison.
-  it("a new body also replaces text a person wrote below the block (cinatra#7957)", async () => {
-    const writes = statefulPlane([storedItem({ description_html: `<p>Old</p><p></p>${BLOCK}<p>below</p>` })]);
-    expect((await update({ naturalKey: KEY, body: "Old" })).value.updated).toBe(true);
-    expect(writes.map((w) => w.body)).toEqual([{ description_html: `<p>Old</p><p></p>${BLOCK}` }]);
+  // Breaks if text a person wrote below the block is deleted by a new body.
+  it.each([
+    ["", ""],
+    ["<div>", "</div>"],
+  ])("a new body and status todo are refused when text stands below the block, in %j, with no write (cinatra#7957)", async (open, close) => {
+    const holding = (below: string) => [
+      storedItem({ description_html: `${open}<p>Old</p><p></p>${BLOCK.replace("in_progress", "done")}${below}${close}` }),
+    ];
+    const writes = statefulPlane(holding("<p>ring Ann</p>"));
+    for (const fields of [{ body: "New" }, { body: "Old" }, { status: "todo" }]) {
+      expect((await update({ naturalKey: KEY, ...fields })).value.error.code).toBe("conflict");
+    }
+    expect(writes).toEqual([]);
+    // The same item without that text is changed.
+    statefulPlane(holding(""));
+    expect((await update({ naturalKey: KEY, status: "todo", body: "New" })).value.item).toMatchObject({ status: "todo", body: "New" });
   });
 
   // Breaks if the status or the dependencies are read from the plain copy of a
@@ -1901,6 +1912,11 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["another space", DONE.replace("status: done", "status:&nbsp;done")],
     ["an entity the connector does not write", DONE.replace("proj1/plan", "proj1/&quot;plan&quot;")],
     ["the status in a span whose title names it too", DONE.replace("status: done", '<span title="status: done">status: done</span>')],
+    ["an empty dependency between two", DONE.replace("proj1/plan", "proj1/plan||other")],
+    ["an empty dependency after the last", DONE.replace("proj1/plan", "proj1/plan|")],
+    ["an empty dependency before the first", DONE.replace("proj1/plan", "|proj1/plan")],
+    ["only a separator as dependencies", DONE.replace("proj1/plan", "|")],
+    ["a space beside a dependency", DONE.replace("proj1/plan", "proj1/plan | other")],
     ["a bold status", DONE.replace("status: done", "status: <strong>done</strong>")],
     ["a linked dependency", DONE.replace("proj1/plan", '<a href="http://localhost">proj1/plan</a>')],
     ["a list instead of paragraphs", DONE.replace(/<p>/g, "<li>").replace(/<\/p>/g, "</li>")],
@@ -1922,6 +1938,20 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const { value } = await update({ naturalKey: KEY, title: "New", dueDate: "2026-07-20" });
     expect(value).toMatchObject({ updated: true, item: { title: "New", dueDate: "2026-07-20", body: "Only text" } });
     expect(writes.map((w) => Object.keys(w.body).sort())).toEqual([["name", "target_date"]]);
+  });
+
+  // Breaks if the loss of the description is missed on an item without rich text.
+  it.each(["description_stripped", "description"])("an item with only the plain %s: its loss beside a new title or date is write_verification (cinatra#7957)", async (field) => {
+    const holding = () => [storedItem({ description_html: null, [field]: "Only text" })];
+    for (const fields of [{ title: "New" }, { dueDate: "2026-07-20" }]) {
+      statefulPlane(holding(), { clears: field });
+      expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual({
+        code: "write_verification",
+        message: "Plane does not hold work item wi-9 as it should after the change: description",
+      });
+      statefulPlane(holding());
+      expect((await update({ naturalKey: KEY, ...fields })).value).toMatchObject({ updated: true, item: { body: "Only text" } });
+    }
   });
 
   // Breaks if success is reported for a title or a text Plane silently kept.
