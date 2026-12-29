@@ -226,17 +226,40 @@ function stripHtmlToText(html: string | null | undefined): string {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
-/** Recover the connector's plain-text description. Prefer a NON-EMPTY
- *  provider-plain field (some Plane builds still emit `description_stripped` /
- *  `description`), else strip the rich-text `description_html` (real Plane CE
- *  returns ONLY that). The plain field must be non-EMPTY, not merely non-null: an
- *  empty-string `description_stripped`/`description` must NOT mask a populated
- *  `description_html` (that would drop the authoritative status/deps block). */
+/** Recover the connector's plain-text description from the rich text, the form
+ *  that keeps the line breaks. The plain copy some Plane builds still emit
+ *  (`description_stripped` / `description`) may have lost them, so that the
+ *  metadata block reads "status: donedeps:"; it is used only when the item
+ *  carries no rich text. */
 function readDescription(raw: PlaneWorkItem): string {
-  const plain = [raw.description_stripped, raw.description].find(
-    (v): v is string => typeof v === "string" && v.trim().length > 0,
+  if (raw.description_html?.trim()) return stripHtmlToText(raw.description_html);
+  return (
+    [raw.description_stripped, raw.description].find(
+      (v): v is string => typeof v === "string" && v.trim().length > 0,
+    ) ?? ""
   );
-  return plain ?? stripHtmlToText(raw.description_html);
+}
+
+/** The text of a stored `description_html` with every line break and space: the
+ *  exact inverse of `textToHtml`. Plane CE 1.3.1 returns the paragraphs it was
+ *  sent unchanged, inside one <div> and with a no-break space as `&nbsp;`. A
+ *  paragraph, list item, heading or cell is one line, however deep it is nested;
+ *  an empty paragraph is an empty line. */
+function exactText(html: string): string {
+  const block = "(?:p|div|h[1-6]|ul|ol|li|blockquote|pre|table|thead|tbody|tfoot|tr|td|th)";
+  return html
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(new RegExp(`<(?!/?${block}\\b)[^>]+>`, "gi"), "")
+    // Text right before the start of a block is a line of its own.
+    .replace(/([^>\n])(?=<[a-z])/gi, "$1\n")
+    // Blocks that end together end one line.
+    .replace(/<\/[a-z0-9]+\s*>(?:\s*<\/[a-z0-9]+\s*>)*/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\n$/, "")
+    .replace(/&nbsp;/g, "\u00a0")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
 }
 /** Wrap the connector's plain-text description as HTML Plane will persist AND
  *  strip back cleanly: one <p> per SOURCE line, blank lines kept as empty
@@ -768,16 +791,25 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
-/** The text of an item as Plane holds it, with its line breaks and spaces. It is
- *  read from the rich text, because a plain copy has lost the line breaks. */
-function storedText(raw: PlaneWorkItem): string {
-  const text = raw.description_html ? stripHtmlToText(raw.description_html) : readDescription(raw);
-  return stripMetaBlock(text).replace(/\u00a0/g, " ");
+/** What the description of an item holds, exactly: its text with every line
+ *  break and space, where the metadata block is only marked by its sentinel, and
+ *  the block's status and dependencies. What cannot be read is null, never a
+ *  default: a lost block is not an item in the backlog without dependencies. */
+function readStored(raw: PlaneWorkItem): {
+  text: string;
+  status: PmWorkItemStatusLocal | null;
+  dependsOn: string[] | null;
+} {
+  const full = raw.description_html ? exactText(raw.description_html) : readDescription(raw);
+  const open = full.lastIndexOf(META_OPEN);
+  const close = open === -1 ? -1 : full.indexOf(META_CLOSE, open);
+  const block = extractMetaBlockText(readDescription(raw)) ?? "";
+  return {
+    text: close === -1 ? full : full.slice(0, open) + META_OPEN + full.slice(close + META_CLOSE.length),
+    status: parseMetaStatus(block),
+    dependsOn: block.includes(META_DEPS_LABEL) ? parseMetaDeps(block) : null,
+  };
 }
-
-/** A given text as `storedText` reads it back once Plane holds it. */
-const textOnceStored = (text: string): string =>
-  stripHtmlToText(textToHtml(text)).replace(/\u00a0/g, " ");
 
 /** The stored `description_html` with only the `status:` value inside the LAST
  *  metadata block replaced, so the rich text a person wrote is kept. An item
@@ -826,24 +858,37 @@ function fieldsPatch(
   if (fields.title !== undefined && fields.title !== current.title) {
     body.name = composeTitle(fields.title, current.naturalKey);
   }
-  const status = fields.status ?? current.status;
-  if (status !== current.status && current.status !== "done" && current.status !== "cancelled") {
+  const stored = readStored(raw);
+  if (fields.status !== undefined && stored.status === null) {
     throw new PlaneWorkStoreError(
       "conflict",
-      `work item ${raw.id} is not closed (its status is ${current.status}); status todo only opens a closed item again; nothing was changed`,
+      `work item ${raw.id} has no metadata block whose status can be read; nothing was changed`,
     );
   }
-  if (fields.body !== undefined && textOnceStored(fields.body) !== storedText(raw)) {
-    // The block is written back with the text, so its status must be readable:
-    // a default would overwrite the stored one.
-    if (parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "") === null) {
+  const status = fields.status ?? stored.status;
+  if (status !== stored.status && stored.status !== "done" && stored.status !== "cancelled") {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `work item ${raw.id} is not closed (its status is ${stored.status}); status todo only opens a closed item again; nothing was changed`,
+    );
+  }
+  if (fields.body !== undefined) {
+    // The block is written back with the text, so both its fields must be
+    // readable: a default would overwrite the stored ones.
+    if (status === null || stored.dependsOn === null) {
       throw new PlaneWorkStoreError(
         "conflict",
-        `work item ${raw.id} has no metadata block with a status that can be read; nothing was changed`,
+        `work item ${raw.id} has no metadata block whose status and dependencies can be read; nothing was changed`,
       );
     }
-    body.description_html = textToHtml(composeDescription(fields.body, status, current.dependsOn ?? []));
-  } else if (status !== current.status) {
+    // White space around a text is not kept (composeDescription), so only there
+    // it is no difference. Text a person wrote below the block is one.
+    const [above, below = ""] = stored.text.split(META_OPEN);
+    if (above.trim() !== fields.body.trim() || below.trim() !== "") {
+      body.description_html = textToHtml(composeDescription(fields.body, status, stored.dependsOn));
+    }
+  }
+  if (body.description_html === undefined && status !== null && status !== stored.status) {
     body.description_html = htmlWithStatus(raw, status);
   }
   return body;
@@ -1009,20 +1054,26 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     const landed = toWorkItem(back);
     // The whole expected state must read back: a named field with its new value,
     // a field that was not named with the value read before the write, and the
-    // key. A field the PATCH left out can be lost as well as one it carried.
+    // key. A field the PATCH left out can be lost as well as one it carried. The
+    // description is compared with the one sent, or else with the one read before.
+    const wanted = readStored({ ...raw, ...patch });
+    const held = readStored(back);
     const expected = {
       naturalKey: current.naturalKey,
       startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
       dueDate: fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : (current.dueDate ?? null),
       title: fields.title ?? current.title,
-      status: fields.status ?? current.status,
     };
-    const lost: string[] = (["naturalKey", "startDate", "dueDate", "title", "status"] as const).filter(
+    const lost: string[] = (["naturalKey", "startDate", "dueDate", "title"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
-    const wantedText = fields.body !== undefined ? textOnceStored(fields.body) : storedText(raw);
-    if (storedText(back) !== wantedText) lost.push("body");
-    if (!sameSet(landed.dependsOn ?? [], current.dependsOn ?? [])) lost.push("dependsOn");
+    if (held.status !== wanted.status) lost.push("status");
+    if (held.text !== wanted.text) lost.push("body");
+    const sameDeps =
+      held.dependsOn && wanted.dependsOn
+        ? sameSet(held.dependsOn, wanted.dependsOn)
+        : held.dependsOn === wanted.dependsOn;
+    if (!sameDeps) lost.push("dependsOn");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",
