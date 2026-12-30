@@ -2,8 +2,11 @@
 // (issue #16). Exercises the encrypt-and-persist path against mocked host deps:
 //   - a fresh connect encrypts the PAT with the instanceId AAD and saves the
 //     full instance config (base URL trailing slash normalized).
+//   - Plane is asked with exactly the entered values before anything is stored,
+//     and nothing is stored when it does not answer with a list.
 //   - an update with a BLANK token reuses the stored encryptedPat AND preserves
-//     the existing instanceId (so the reused envelope's AAD still matches).
+//     the existing instanceId (so the reused envelope's AAD still matches), but
+//     only for the address the token was stored with.
 //   - a fresh connect with no token fails loudly.
 //   - an invalid base URL is rejected.
 //
@@ -29,6 +32,7 @@ function formData(fields: Record<string, string>): FormData {
 function makeDeps(
   overrides: Partial<PlaneConnectorHostDeps> & {
     encryptSecret?: PlaneConnectorHostDeps["secretsCodec"]["encryptSecret"];
+    decryptSecret?: PlaneConnectorHostDeps["secretsCodec"]["decryptSecret"];
     loadInstanceConfig?: PlaneConnectorHostDeps["loadInstanceConfig"];
   } = {},
 ): { deps: PlaneConnectorHostDeps; saved: PlaneInstanceConfig[] } {
@@ -38,7 +42,7 @@ function makeDeps(
       encryptSecret:
         overrides.encryptSecret ??
         ((plaintext, aad) => ({ ciphertext: `enc(${plaintext}|${aad})`, iv: "iv" })),
-      decryptSecret: () => "unused",
+      decryptSecret: overrides.decryptSecret ?? (() => "unused"),
     },
     loadInstanceConfig: overrides.loadInstanceConfig ?? (async () => null),
     saveInstanceConfig: async (config) => {
@@ -48,7 +52,13 @@ function makeDeps(
   return { deps, saved };
 }
 
+const fetchMock = vi.fn();
+const list = () => new Response(JSON.stringify({ results: [] }), { status: 200 });
+
 beforeEach(() => {
+  fetchMock.mockReset();
+  fetchMock.mockImplementation(async () => list());
+  vi.stubGlobal("fetch", fetchMock);
   // No-op the host authorization guard so the action's requireExtensionAction
   // resolves (the real guard fails closed until the host wires one).
   setExtensionActionGuard(async () => {});
@@ -57,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   _resetPlaneDepsForTests();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("connectPlaneAction", () => {
@@ -107,7 +118,7 @@ describe("connectPlaneAction", () => {
   it("reuses the stored encryptedPat and preserves the instanceId on a blank-token update", async () => {
     const existing: PlaneInstanceConfig = {
       instanceId: "custom-instance-id",
-      baseUrl: "https://old.example.com",
+      baseUrl: "https://plane.example.com",
       workspaceSlug: "old-ws",
       projectId: "old-project",
       encryptedPat: { ciphertext: "OLD_CT", iv: "OLD_IV" },
@@ -122,7 +133,7 @@ describe("connectPlaneAction", () => {
 
     await connectPlaneAction(
       formData({
-        baseUrl: "https://new.example.com",
+        baseUrl: "https://plane.example.com/",
         workspaceSlug: "new-ws",
         projectId: "new-project",
         apiToken: "", // blank => keep the stored token
@@ -133,7 +144,6 @@ describe("connectPlaneAction", () => {
     expect(saved[0].encryptedPat).toEqual({ ciphertext: "OLD_CT", iv: "OLD_IV" });
     expect(saved[0].instanceId).toBe("custom-instance-id");
     // Other fields still update.
-    expect(saved[0].baseUrl).toBe("https://new.example.com");
     expect(saved[0].workspaceSlug).toBe("new-ws");
     expect(saved[0].projectId).toBe("new-project");
   });
@@ -187,5 +197,158 @@ describe("connectPlaneAction", () => {
       ),
     ).rejects.toThrow();
     expect(saved).toHaveLength(0);
+  });
+});
+
+describe("connectPlaneAction asks Plane before it stores", () => {
+  const STORED: PlaneInstanceConfig = {
+    instanceId: "custom-instance-id",
+    baseUrl: "https://plane.example.com",
+    workspaceSlug: "acme",
+    projectId: "p-1",
+    encryptedPat: { ciphertext: "OLD_CT", iv: "OLD_IV" },
+    updatedAt: "2020-01-01T00:00:00.000Z",
+  };
+  const entered = (fields: Record<string, string> = {}) =>
+    formData({
+      baseUrl: "https://plane.example.com",
+      workspaceSlug: "acme",
+      projectId: "p-1",
+      apiToken: "entered-token",
+      ...fields,
+    });
+  const requests = () =>
+    fetchMock.mock.calls.map(([url, init]) => [init.method, url, init.headers["x-api-key"]]);
+
+  // Breaks if other values than the entered ones are asked, or if it is stored first.
+  it("asks once with the entered address, workspace, project and token, and stores afterwards", async () => {
+    const { deps, saved } = makeDeps({ loadInstanceConfig: async () => STORED });
+    registerPlaneConnector(deps);
+    fetchMock.mockImplementation(async () => {
+      expect(saved).toEqual([]);
+      return list();
+    });
+
+    await connectPlaneAction(
+      entered({ baseUrl: "https://other.example.com/", workspaceSlug: "new ws", projectId: "p-2" }),
+    );
+
+    expect(requests()).toEqual([
+      [
+        "GET",
+        "https://other.example.com/api/v1/workspaces/new%20ws/projects/p-2/work-items/?per_page=1",
+        "entered-token",
+      ],
+    ]);
+    expect(saved).toEqual([
+      {
+        instanceId: "custom-instance-id",
+        baseUrl: "https://other.example.com",
+        workspaceSlug: "new ws",
+        projectId: "p-2",
+        encryptedPat: { ciphertext: "enc(entered-token|custom-instance-id)", iv: "iv" },
+        updatedAt: expect.any(String),
+      },
+    ]);
+  });
+
+  it("asks with the stored token when the field is blank and the address is the same", async () => {
+    const decryptSecret = vi.fn(() => "stored-token");
+    const { deps, saved } = makeDeps({ decryptSecret, loadInstanceConfig: async () => STORED });
+    registerPlaneConnector(deps);
+
+    await connectPlaneAction(entered({ projectId: "p-2", apiToken: " " }));
+
+    expect(decryptSecret).toHaveBeenCalledWith(STORED.encryptedPat, "custom-instance-id");
+    expect(requests()).toEqual([
+      ["GET", "https://plane.example.com/api/v1/workspaces/acme/projects/p-2/work-items/?per_page=1", "stored-token"],
+    ]);
+    expect(saved).toMatchObject([{ projectId: "p-2", encryptedPat: STORED.encryptedPat }]);
+  });
+
+  it.each(["https://other.example.com", "http://plane.example.com", "https://plane.example.com/plane"])(
+    "a changed address %s without a token is refused, with no request and nothing stored",
+    async (baseUrl) => {
+      const decryptSecret = vi.fn(() => "stored-token");
+      const { deps, saved } = makeDeps({ decryptSecret, loadInstanceConfig: async () => STORED });
+      registerPlaneConnector(deps);
+
+      await expect(connectPlaneAction(entered({ baseUrl, apiToken: "" }))).rejects.toThrow(
+        "An API token is required to connect a Plane instance.",
+      );
+
+      expect(decryptSecret).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(saved).toEqual([]);
+    },
+  );
+
+  it("a stored token that cannot be decrypted is refused, with no request and nothing stored", async () => {
+    const { deps, saved } = makeDeps({
+      decryptSecret: () => {
+        throw new Error("bad envelope");
+      },
+      loadInstanceConfig: async () => STORED,
+    });
+    registerPlaneConnector(deps);
+
+    await expect(connectPlaneAction(entered({ apiToken: "" }))).rejects.toThrow("Plane PAT could not be decrypted: bad envelope");
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(saved).toEqual([]);
+  });
+
+  const refused = (status: number) => `Plane REST GET /work-items/?per_page=1 -> HTTP ${status}`;
+  const NO_LIST = "failed to parse Plane REST response as JSON";
+  // Every answer repeats the token, so a message or a field that carries the answer shows it.
+  it.each<[string, () => Response, string]>([
+    ["401", () => new Response("entered-token", { status: 401 }), refused(401)],
+    ["403", () => new Response("entered-token", { status: 403 }), refused(403)],
+    ["404", () => new Response("entered-token", { status: 404 }), refused(404)],
+    ["503", () => new Response("entered-token", { status: 503 }), refused(503)],
+    ["a page that is no JSON", () => new Response("entered-token", { status: 200 }), NO_LIST],
+    ["an empty page", () => new Response("", { status: 200 }), NO_LIST],
+    ["no content", () => new Response(null, { status: 204 }), NO_LIST],
+    ["JSON without a list", () => new Response(JSON.stringify({ sent: "entered-token" }), { status: 200 }), NO_LIST],
+    [
+      "a failed request",
+      () => {
+        throw new TypeError("entered-token is an invalid header value");
+      },
+      "upstream fetch failed (network/timeout)",
+    ],
+  ])("%s stores nothing, and the refusal does not repeat the token", async (_what, answer, message) => {
+    const { deps, saved } = makeDeps({ loadInstanceConfig: async () => STORED });
+    registerPlaneConnector(deps);
+    fetchMock.mockImplementation(async () => answer());
+
+    const error = await connectPlaneAction(entered()).then(
+      () => null,
+      (thrown: Error & { body?: string }) => thrown,
+    );
+
+    expect(error?.message).toBe(message);
+    expect(error?.body).toBeUndefined();
+    expect(error?.cause).toBeUndefined();
+    expect(saved).toEqual([]);
+  });
+
+  it("a Plane that does not answer in time stores nothing", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+    fetchMock.mockImplementation(
+      (_url, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          limit.abort();
+        }),
+    );
+
+    await expect(connectPlaneAction(entered())).rejects.toThrow("upstream fetch failed (network/timeout)");
+
+    expect(timeout).toHaveBeenCalledWith(15000);
+    expect(saved).toEqual([]);
   });
 });

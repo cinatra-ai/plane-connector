@@ -203,6 +203,32 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
     expect(html).toContain("API token");
   });
 
+  // Breaks if the form is filled with the token, or the summary shows a part of it.
+  it("Setup tab shows nothing of the stored token, neither in the field nor in the summary", async () => {
+    const stored = { ...INSTANCE, encryptedPat: { ciphertext: "stored-ciphertext", iv: "stored-iv" } };
+    const setupInner = (await getContentPanels(stored)).get("setup")!.children as React.ReactElement<object>;
+    const rendered = (setupInner.type as (p: object) => React.ReactElement)(setupInner.props);
+
+    const token = findAllOfType(rendered, Input)
+      .map((el) => el.props as Record<string, unknown>)
+      .find((props) => props.name === "apiToken")!;
+    expect(token.value).toBeUndefined();
+    expect(token.defaultValue).toBeUndefined();
+
+    let summary: React.ReactElement | undefined;
+    const find = (node: React.ReactNode): void => {
+      for (const el of childArray(node)) {
+        const props = el.props as { instance?: unknown; children?: React.ReactNode };
+        if (props.instance === stored) summary = (el.type as (p: object) => React.ReactElement)(props);
+        else find(props.children);
+      }
+    };
+    find(rendered);
+    const shown = JSON.stringify(summary);
+    expect(shown).toContain("Stored (encrypted)");
+    expect(shown).not.toMatch(/stored-ciphertext|stored-iv|plane_api_smoke_test_token/);
+  });
+
   it("Help tab content is read-only (no <form>, no Save action) and covers the setup how-to", async () => {
     const panels = await getContentPanels(null);
     const helpPanel = panels.get("help")!;

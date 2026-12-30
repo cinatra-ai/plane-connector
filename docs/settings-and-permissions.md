@@ -34,6 +34,11 @@ You mint the API token in Plane under **Profile → API Tokens**. It is a
 minted it, so use an account that is a member of the target workspace and
 project.
 
+When you save, Cinatra first asks Plane with exactly the values you entered. It
+stores them only when Plane answers. If it does not, the connection stays as it
+was. You can leave the token field blank to keep the stored token while the base
+URL stays the same; a changed base URL needs the token again.
+
 ## Connect without the setup page
 
 On a first run, Cinatra can connect the connector by itself from these values of

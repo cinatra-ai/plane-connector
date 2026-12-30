@@ -48,7 +48,7 @@ export class PlaneConfigError extends Error {
   }
 }
 
-type ResolvedPlaneInstance = { config: PlaneInstanceConfig; pat: string };
+type ResolvedPlaneInstance = { config: PlaneInstanceConfig; pat: string; signal?: AbortSignal };
 
 // cinatra#6285: one tool call reads the configuration ONCE. Inside
 // `withPinnedPlaneInstance`, every `planeRest` call of that call uses the same
@@ -84,6 +84,12 @@ async function resolveInstance(): Promise<ResolvedPlaneInstance> {
       "Plane instance not configured — connect a Plane workspace + project via the connector setup page first.",
     );
   }
+  return { config, pat: decryptPlanePat(config) };
+}
+
+/** The decrypted PAT of a stored instance config. */
+export function decryptPlanePat(config: PlaneInstanceConfig): string {
+  const deps = getPlaneDeps();
   let pat: string;
   try {
     // In-process decrypt; the plaintext PAT never leaves this server-side scope
@@ -97,7 +103,34 @@ async function resolveInstance(): Promise<ResolvedPlaneInstance> {
   if (!pat) {
     throw new PlaneConfigError("Plane PAT is empty after decryption.");
   }
-  return { config, pat };
+  return pat;
+}
+
+/** The bounded read that proves an instance: a list answer means that the PAT
+ *  authenticates and that the workspace and the project resolve. */
+export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
+
+/**
+ * Ask Plane with exactly this configuration and PAT, whatever is stored.
+ * Throws when Plane does not answer with a list of work items.
+ *
+ * SECRET BOUNDARY: the messages are fixed labels and the HTTP status. The text of
+ * a failed fetch can repeat a header, and the body of an answer is not ours.
+ */
+export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pat: string): Promise<void> {
+  let list: unknown;
+  try {
+    list = await pinnedInstance.run({ config, pat, signal: AbortSignal.timeout(15000) }, () =>
+      planeRest("GET", PLANE_PROBE_PATH),
+    );
+  } catch (err) {
+    const status = err instanceof PlaneRestError ? err.status : 0;
+    if (status === 0) throw new PlaneRestError(0, "upstream fetch failed (network/timeout)");
+    if (status >= 300) throw new PlaneRestError(status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${status}`);
+  }
+  if (!Array.isArray(list) && !Array.isArray((list as { results?: unknown } | null | undefined)?.results)) {
+    throw new PlaneRestError(200, "failed to parse Plane REST response as JSON");
+  }
 }
 
 /** Build the project-scoped REST base for the active instance:
@@ -126,7 +159,7 @@ export async function planeRest<T = unknown>(
   path: string,
   body?: Record<string, unknown>,
 ): Promise<T | null> {
-  const { config, pat } = await resolveInstance();
+  const { config, pat, signal } = await resolveInstance();
   const url = `${projectBase(config)}${path}`;
 
   const headers: Record<string, string> = {
@@ -143,6 +176,7 @@ export async function planeRest<T = unknown>(
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
   } catch (err) {
     throw new PlaneRestError(

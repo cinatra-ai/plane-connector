@@ -1016,6 +1016,13 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       throw notReadBack(cause);
     });
     if (!back) throw notReadBack();
+    const notAsItShould = (lost: string[]) =>
+      new PlaneWorkStoreError(
+        "write_verification",
+        `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
+      );
+    // Another item says nothing about this one, so it is not read any further.
+    if (back.id !== input.id) throw notAsItShould(["id"]);
     const landed = toWorkItem(back);
     // The whole expected state must read back: a named date with its new value,
     // a date that was not named with the value read before the write, and the
@@ -1029,13 +1036,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       (field) => (landed[field] ?? null) !== expected[field],
     );
     if (patch.name !== undefined && back.name !== patch.name) lost.push("title");
-    if (back.id !== input.id) lost.push("id");
-    if (lost.length > 0) {
-      throw new PlaneWorkStoreError(
-        "write_verification",
-        `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
-      );
-    }
+    if (lost.length > 0) throw notAsItShould(lost);
     return { item: landed, updated: true };
   },
 

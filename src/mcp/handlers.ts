@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { getPlaneDeps } from "../deps";
 import {
+  PLANE_PROBE_PATH,
   planeRest,
   PlaneRestError,
   PlaneConfigError,
@@ -57,10 +58,8 @@ export async function planeStatusHandler(): Promise<PlaneStatusResult> {
       message: "plane_status: no Plane instance configured.",
     };
   }
-  // Probe the project scope with a bounded work-item list — a 200 proves the
-  // PAT authenticates and the workspace+project resolve.
   try {
-    await planeRest("GET", `/work-items/?per_page=1`);
+    await planeRest("GET", PLANE_PROBE_PATH);
     return {
       reachable: true,
       instanceId: config.instanceId,
