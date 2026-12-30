@@ -35,10 +35,11 @@ minted it, so use an account that is a member of the target workspace and
 project.
 
 When you save, Cinatra first asks Plane with exactly the values you entered. It
-stores them only when Plane answers. It does not follow a redirect, so enter the
-address at which Plane itself answers. If there is no answer, the connection stays as it
-was. You can leave the token field blank to keep the stored token while the base
-URL stays the same; a changed base URL needs the token again.
+stores them only when Plane answers with the work items of the project. Otherwise
+the connection stays as it was. It does not follow a redirect, so enter the
+address at which Plane itself answers. You can leave the token field blank to
+keep the stored token while the base URL stays the same; a changed base URL needs
+the token again.
 
 ## Connect without the setup page
 

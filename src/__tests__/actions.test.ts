@@ -301,6 +301,14 @@ describe("connectPlaneAction asks Plane before it stores", () => {
   const refused = (status: number) => `Plane REST GET /work-items/?per_page=1 -> HTTP ${status}`;
   const NOT_REACHED = "upstream fetch failed (network/timeout)";
   const NO_LIST = "failed to parse Plane REST response as JSON";
+  const brokenOff = (text: string) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode(text)),
+        pull: (controller) => controller.error(new Error("entered-token")),
+      }),
+      { status: 200 },
+    );
   // Every answer repeats the token, so a message or a field that carries the answer shows it.
   it.each<[string, () => Response, string]>([
     ["401", () => new Response("entered-token", { status: 401 }), refused(401)],
@@ -314,6 +322,9 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     ["JSON without a list", () => new Response(JSON.stringify({ sent: "entered-token" }), { status: 200 }), NO_LIST],
     ["a list with an empty entry", () => new Response(JSON.stringify({ results: [null] }), { status: 200 }), NO_LIST],
     ["a list whose entry is no work item", () => new Response(JSON.stringify([{ id: "wi-1" }, { name: "x" }]), { status: 200 }), NO_LIST],
+    ["a list whose entry has an empty id", () => new Response(JSON.stringify([{ id: "" }]), { status: 200 }), NO_LIST],
+    ["a list whose entry has a blank id", () => new Response(JSON.stringify([{ id: " " }]), { status: 200 }), NO_LIST],
+    ["an answer that breaks off", () => brokenOff('[{"id":"wi-1"}]'), NO_LIST],
     [
       "a failed request",
       () => {
@@ -335,6 +346,62 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     expect(error?.body).toBeUndefined();
     expect(error?.cause).toBeUndefined();
     expect(saved).toEqual([]);
+  });
+
+  /** An answer of `chunk` again and again, and how much of it was taken. */
+  const endless = (chunk: string, status: number) => {
+    const taken = { chunks: 0, cancelled: false };
+    const bytes = new TextEncoder().encode(chunk);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull: (controller) => {
+          taken.chunks += 1;
+          // The end of a version that reads on, so that such a test does not run forever.
+          if (taken.chunks > 200) return controller.error(new Error("read on and on"));
+          controller.enqueue(bytes);
+        },
+        cancel: () => {
+          taken.cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { taken, answer: new Response(body, { status }) };
+  };
+
+  it("an answer without an end is read up to 5 MiB, then dropped, and stores nothing", async () => {
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+    const { taken, answer } = endless(" ".repeat(1024 * 1024), 200);
+    fetchMock.mockImplementation(async () => answer);
+    await expect(connectPlaneAction(entered())).rejects.toThrow(NO_LIST);
+    expect(taken).toEqual({ chunks: 6, cancelled: true });
+    expect(saved).toEqual([]);
+  });
+
+  it.each([302, 403, 503])("the body of an answer with the status %i is dropped unread", async (status) => {
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+    const { taken, answer } = endless("x", status);
+    fetchMock.mockImplementation(async () => answer);
+    await expect(connectPlaneAction(entered())).rejects.toThrow(status === 302 ? NOT_REACHED : refused(status));
+    expect(taken).toEqual({ chunks: 0, cancelled: true });
+    expect(saved).toEqual([]);
+  });
+
+  it("a long answer that comes in parts is an answer", async () => {
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+    const bytes = new TextEncoder().encode(JSON.stringify({ results: [{ id: "wi-1", name: "x".repeat(2 * 1024 * 1024) }] }));
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        for (let at = 0; at < bytes.length; at += 65537) controller.enqueue(bytes.slice(at, at + 65537));
+        controller.close();
+      },
+    });
+    fetchMock.mockImplementation(async () => new Response(body, { status: 200 }));
+    await connectPlaneAction(entered());
+    expect(saved).toHaveLength(1);
   });
 
   it.each([{ results: [{ id: "wi-1", name: "x" }] }, [{ id: "wi-1" }], []])("the list %j is an answer", async (answer) => {

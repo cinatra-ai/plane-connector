@@ -204,7 +204,8 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
   });
 
   // Breaks if any part of the token is shown, in the summary or in the form: the
-  // page may not differ for two instances that differ in the token only.
+  // page may not differ for two instances that differ in the token only. The two
+  // tokens have no sign in common, so no shared part of them can go unnoticed.
   it("the page is the same whatever the stored token is", async () => {
     const shownOf = (node: unknown): unknown => {
       if (Array.isArray(node)) return node.map(shownOf);
@@ -215,15 +216,16 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
       return Object.entries(props).map(([name, value]) => [name, shownOf(value)]);
     };
     const pageFor = async (token: string) => {
-      const deps = buildDeps({ ...INSTANCE, encryptedPat: { ciphertext: `sealed-${token}`, iv: `iv-${token}` } });
+      const deps = buildDeps({ ...INSTANCE, encryptedPat: { ciphertext: token.replaceAll("a", "c"), iv: token.replaceAll("a", "d") } });
       deps.secretsCodec.decryptSecret = () => token;
       registerPlaneConnector(deps);
       return JSON.stringify(shownOf(await PlaneConnectorSetupImpl()));
     };
-    const page = await pageFor("plane_api_1111aaaa");
+    // As long as real tokens, of different length and without a common sign.
+    const page = await pageFor("1a".repeat(21));
     expect(page).toContain("Stored (encrypted)");
     expect(page).toContain('["name","apiToken"]');
-    expect(await pageFor("plane_api_22b")).toBe(page);
+    expect(await pageFor("2b".repeat(25))).toBe(page);
   });
 
   it("Help tab content is read-only (no <form>, no Save action) and covers the setup how-to", async () => {

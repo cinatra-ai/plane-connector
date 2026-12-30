@@ -48,7 +48,7 @@ export class PlaneConfigError extends Error {
   }
 }
 
-type ResolvedPlaneInstance = { config: PlaneInstanceConfig; pat: string; request?: Pick<RequestInit, "signal" | "redirect"> };
+type ResolvedPlaneInstance = { config: PlaneInstanceConfig; pat: string };
 
 // cinatra#6285: one tool call reads the configuration ONCE. Inside
 // `withPinnedPlaneInstance`, every `planeRest` call of that call uses the same
@@ -110,6 +110,29 @@ export function decryptPlanePat(config: PlaneInstanceConfig): string {
  *  authenticates and that the workspace and the project resolve. */
 export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
 
+/** The most that is read of an answer to the check below: far more than one work
+ *  item with a long text. */
+const PROBE_MAX_BYTES = 5 * 1024 * 1024;
+
+/** The text of an answer, or an error as soon as it is longer than the limit. */
+async function textWithinLimit(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > PROBE_MAX_BYTES) {
+      reader.cancel().catch(() => {});
+      throw new Error("answer too large");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /**
  * Ask Plane with exactly this configuration and PAT, whatever is stored.
  * Throws when Plane does not answer with a list of work items. A redirect is not
@@ -119,17 +142,26 @@ export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
  * a failed fetch can repeat a header, and the body of an answer is not ours.
  */
 export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pat: string): Promise<void> {
+  const response = await fetch(`${projectBase(config)}${PLANE_PROBE_PATH}`, {
+    method: "GET",
+    headers: { "x-api-key": pat, accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => null);
+  if (!response?.ok) {
+    // Only the status counts here, so the body is dropped unread.
+    response?.body?.cancel().catch(() => {});
+    if (!response || response.status < 400) throw new PlaneRestError(0, "upstream fetch failed (network/timeout)");
+    throw new PlaneRestError(response.status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${response.status}`);
+  }
   let list: unknown;
   try {
-    const request = { signal: AbortSignal.timeout(15000), redirect: "manual" as const };
-    list = await pinnedInstance.run({ config, pat, request }, () => planeRest("GET", PLANE_PROBE_PATH));
-  } catch (err) {
-    const status = err instanceof PlaneRestError ? err.status : 0;
-    if (status === 0 || (status >= 300 && status < 400)) throw new PlaneRestError(0, "upstream fetch failed (network/timeout)");
-    if (status >= 400) throw new PlaneRestError(status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${status}`);
+    list = JSON.parse(await textWithinLimit(response));
+  } catch {
+    list = undefined;
   }
   const rows = Array.isArray(list) ? list : (list as { results?: unknown } | null | undefined)?.results;
-  if (!Array.isArray(rows) || !rows.every((row) => typeof row?.id === "string")) {
+  if (!Array.isArray(rows) || !rows.every((row) => typeof row?.id === "string" && row.id.trim())) {
     throw new PlaneRestError(200, "failed to parse Plane REST response as JSON");
   }
 }
@@ -160,7 +192,7 @@ export async function planeRest<T = unknown>(
   path: string,
   body?: Record<string, unknown>,
 ): Promise<T | null> {
-  const { config, pat, request } = await resolveInstance();
+  const { config, pat } = await resolveInstance();
   const url = `${projectBase(config)}${path}`;
 
   const headers: Record<string, string> = {
@@ -177,7 +209,6 @@ export async function planeRest<T = unknown>(
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      ...request,
     });
   } catch (err) {
     throw new PlaneRestError(
