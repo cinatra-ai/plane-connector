@@ -324,6 +324,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     ["a list whose entry is no work item", () => new Response(JSON.stringify([{ id: "wi-1" }, { name: "x" }]), { status: 200 }), NO_LIST],
     ["a list whose entry has an empty id", () => new Response(JSON.stringify([{ id: "" }]), { status: 200 }), NO_LIST],
     ["a list whose entry has a blank id", () => new Response(JSON.stringify([{ id: " " }]), { status: 200 }), NO_LIST],
+    ["a list whose entry has a number for a name", () => new Response('[{"id":"wi-1","name":7}]', { status: 200 }), NO_LIST],
     ["an answer that breaks off", () => brokenOff('[{"id":"wi-1"}]'), NOT_REACHED],
     ["half an answer", () => new Response('[{"id":"wi-1"', { status: 200 }), NO_LIST],
     [
@@ -448,6 +449,19 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       expect(saved).toEqual([]);
     },
   );
+
+  it.each([
+    ["workspaceSlug", ".", "Workspace slug is required."],
+    ["workspaceSlug", "..", "Workspace slug is required."],
+    ["projectId", ".", "Project id is required."],
+    ["projectId", " .. ", "Project id is required."],
+  ])("the %s %j is refused, with no request and nothing stored", async (field, value, message) => {
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+    await expect(connectPlaneAction(entered({ [field]: value }))).rejects.toThrow(message);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(saved).toEqual([]);
+  });
 
   it("a Plane that does not answer in time stores nothing", async () => {
     const limit = new AbortController();

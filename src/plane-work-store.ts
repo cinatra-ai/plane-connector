@@ -61,7 +61,8 @@ import "server-only";
 // is single-writer per project per tick under that lease).
 
 import { TRIGGER_MARKER_PREFIX } from "./plane-connector";
-import { planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
+import { NOT_READABLE, planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
+import { isPlaneWorkItem, type PlaneWorkItem } from "./plane-work-item";
 
 const PROVIDER_ID = "plane";
 
@@ -175,19 +176,6 @@ export class PlaneWorkStoreError extends Error {
     this.cause = cause;
   }
 }
-
-// ── Raw Plane work-item shape (subset this store reads) ─────────────────────
-type PlaneWorkItem = {
-  id: string;
-  name?: string;
-  description_stripped?: string | null;
-  description?: string | null;
-  description_html?: string | null;
-  start_date?: string | null;
-  target_date?: string | null;
-  assignees?: string[] | null;
-  updated_at?: string | null;
-};
 
 // LIVE-SMOKE-PROVEN (real Plane CE round-trip): Plane CE public API v1 persists
 // the rich-text `description_html` and returns NEITHER `description_stripped` NOR
@@ -443,7 +431,7 @@ function contentHash(item: PmWorkItemLocal): string {
 }
 
 /** Recover the natural key from a Plane work-item title marker, or null. */
-function naturalKeyFromName(name: string | undefined): string | null {
+function naturalKeyFromName(name: string | null | undefined): string | null {
   if (!name) return null;
   const start = name.indexOf(MARKER_PREFIX);
   if (start === -1) return null;
@@ -533,9 +521,16 @@ async function rest<T>(
   }
 }
 
+/** An item as Plane answered it, or a refusal when it has not the shape of one. */
+function asWorkItem(raw: unknown): PlaneWorkItem {
+  if (isPlaneWorkItem(raw)) return raw;
+  throw new PlaneWorkStoreError("transport", `Plane answered with no work item that can be read: ${NOT_READABLE}`);
+}
+
 async function getRawById(id: string): Promise<PlaneWorkItem | null> {
   try {
-    return await rest<PlaneWorkItem>("GET", `/work-items/${encodeURIComponent(id)}/`);
+    const raw = await rest<unknown>("GET", `/work-items/${encodeURIComponent(id)}/`);
+    return raw === null ? null : asWorkItem(raw);
   } catch (err) {
     if (err instanceof PlaneWorkStoreError && err.code === "not_found") return null;
     throw err;
@@ -574,8 +569,9 @@ async function listAllByMarker(markerSubstring: string): Promise<PlaneWorkItem[]
     }`;
     const list = await rest<PlaneListResponse>("GET", q);
     const rows = Array.isArray(list) ? list : (list?.results ?? []);
-    for (const w of rows) {
-      if (w.id && !seen.has(w.id) && (w.name ?? "").includes(markerSubstring)) {
+    for (const row of rows) {
+      const w = asWorkItem(row);
+      if (!seen.has(w.id) && (w.name ?? "").includes(markerSubstring)) {
         seen.add(w.id);
         out.push(w);
       }
@@ -1016,13 +1012,6 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       throw notReadBack(cause);
     });
     if (!back) throw notReadBack();
-    const notAsItShould = (lost: string[]) =>
-      new PlaneWorkStoreError(
-        "write_verification",
-        `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
-      );
-    // Another item says nothing about this one, so it is not read any further.
-    if (back.id !== input.id) throw notAsItShould(["id"]);
     const landed = toWorkItem(back);
     // The whole expected state must read back: a named date with its new value,
     // a date that was not named with the value read before the write, and the
@@ -1036,7 +1025,13 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       (field) => (landed[field] ?? null) !== expected[field],
     );
     if (patch.name !== undefined && back.name !== patch.name) lost.push("title");
-    if (lost.length > 0) throw notAsItShould(lost);
+    if (back.id !== input.id) lost.push("id");
+    if (lost.length > 0) {
+      throw new PlaneWorkStoreError(
+        "write_verification",
+        `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
+      );
+    }
     return { item: landed, updated: true };
   },
 

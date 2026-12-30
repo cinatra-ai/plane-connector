@@ -34,6 +34,7 @@ import {
   type PlaneInstanceConfig,
   type PlaneSecretsCodec,
 } from "./deps";
+import { workspaceBase } from "./plane-rest-call";
 
 /** Plane CE versions the scripted headless mint is validated against. The
  *  internal sign-in / api-token endpoints are version-pinned; keep this in
@@ -147,17 +148,16 @@ export async function validatePlaneToken(
   workspaceSlug: string,
   pat: string,
 ): Promise<PlaneValidation> {
-  const root = trimTrailingSlashes(baseUrl);
-  const url = `${root}/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/projects/`;
   let res: Response;
   try {
-    res = await fetchImpl(url, {
+    res = await fetchImpl(`${workspaceBase(trimTrailingSlashes(baseUrl), workspaceSlug)}/projects/`, {
       method: "GET",
       headers: { "x-api-key": pat, accept: "application/json" },
       signal: AbortSignal.timeout(15000),
     });
   } catch {
-    // network error / abort / timeout — TRANSIENT, never a mint trigger.
+    // network error / abort / timeout — TRANSIENT, never a mint trigger. A slug
+    // that is no name is not asked at all.
     return "unreachable";
   }
   if (res.status === 200) return "ok";

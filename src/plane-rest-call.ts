@@ -29,6 +29,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { getPlaneDeps, type PlaneInstanceConfig } from "./deps";
+import { isPlaneWorkItem } from "./plane-work-item";
 
 export class PlaneRestError extends Error {
   readonly status: number;
@@ -110,6 +111,9 @@ export function decryptPlanePat(config: PlaneInstanceConfig): string {
  *  authenticates and that the workspace and the project resolve. */
 export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
 
+/** What is said of an answer that is not what was asked for. */
+export const NOT_READABLE = "failed to parse Plane REST response as JSON";
+
 /** The most that is kept of an answer to the check below: far more than one work
  *  item with a long text. */
 const PROBE_MAX_BYTES = 5 * 1024 * 1024;
@@ -168,18 +172,29 @@ export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pa
     list = undefined;
   }
   const rows = Array.isArray(list) ? list : (list as { results?: unknown } | null | undefined)?.results;
-  if (!Array.isArray(rows) || !rows.every((row) => typeof row?.id === "string" && row.id.trim())) {
-    throw new PlaneRestError(200, "failed to parse Plane REST response as JSON");
+  if (!Array.isArray(rows) || !rows.every(isPlaneWorkItem)) {
+    throw new PlaneRestError(200, NOT_READABLE);
   }
+}
+
+/** A name as one part of an address. No name, "." and ".." are refused: they stay
+ *  as they are when they are encoded, and the request goes to another path. */
+function addressPart(name: string, refusal: string): string {
+  if (/^\.{0,2}$/.test(name)) throw new PlaneConfigError(refusal);
+  return encodeURIComponent(name);
+}
+
+/** The REST base of a workspace: `${root}/api/v1/workspaces/{slug}`, where `root`
+ *  is the base URL without a slash at its end. */
+export function workspaceBase(root: string, workspaceSlug: string): string {
+  return `${root}/api/v1/workspaces/${addressPart(workspaceSlug, "Workspace slug is required.")}`;
 }
 
 /** Build the project-scoped REST base for the active instance:
  *  `${baseUrl}/api/v1/workspaces/{slug}/projects/{projectId}`. */
 function projectBase(config: PlaneInstanceConfig): string {
   const root = config.baseUrl.replace(/\/+$/, "");
-  return `${root}/api/v1/workspaces/${encodeURIComponent(
-    config.workspaceSlug,
-  )}/projects/${encodeURIComponent(config.projectId)}`;
+  return `${workspaceBase(root, config.workspaceSlug)}/projects/${addressPart(config.projectId, "Project id is required.")}`;
 }
 
 export type PlaneRestMethod = "GET" | "POST" | "PATCH" | "DELETE";
@@ -242,7 +257,7 @@ export async function planeRest<T = unknown>(
   } catch (err) {
     throw new PlaneRestError(
       response.status,
-      `failed to parse Plane REST response as JSON: ${err instanceof Error ? err.message : String(err)}`,
+      `${NOT_READABLE}: ${err instanceof Error ? err.message : String(err)}`,
       text.slice(0, 500),
     );
   }

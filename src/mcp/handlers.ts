@@ -15,6 +15,7 @@ import {
   PlaneRestError,
   PlaneConfigError,
   withPinnedPlaneInstance,
+  workspaceBase,
 } from "../plane-rest-call";
 import {
   planeWorkStore,
@@ -124,7 +125,7 @@ export async function planeProjectsListHandler(): Promise<PlaneProject[]> {
   if (!config) return [];
   const pat = deps.secretsCodec.decryptSecret(config.encryptedPat, config.instanceId);
   const root = config.baseUrl.replace(/\/+$/, "");
-  const url = `${root}/api/v1/workspaces/${encodeURIComponent(config.workspaceSlug)}/projects/`;
+  const url = `${workspaceBase(root, config.workspaceSlug)}/projects/`;
   const res = await fetch(url, {
     method: "GET",
     headers: { "x-api-key": pat, accept: "application/json" },

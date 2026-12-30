@@ -151,6 +151,11 @@ describe("validatePlaneToken", () => {
     }) as unknown as typeof fetch;
     expect(await validatePlaneToken(throwing, BASE, SLUG, "k")).toBe("unreachable");
   });
+  it.each([".", ".."])("the slug %j is unreachable, with no request", async (slug) => {
+    const asked = vi.fn();
+    expect(await validatePlaneToken(asked, BASE, slug, "k")).toBe("unreachable");
+    expect(asked).not.toHaveBeenCalled();
+  });
 });
 
 describe("probePlaneVersion", () => {
