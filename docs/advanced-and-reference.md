@@ -58,14 +58,19 @@ project; an unknown input field is refused:
 - `plane_work_items_list` — list the items Cinatra manages in the project.
   States that it does not act outward.
 - `plane_work_item_update` — changes the title, start and due date of a work
-  item, named by its natural key. Only the fields given are changed, out of
-  `title`, `startDate` and `dueDate`. The description (text, status,
-  dependencies), assignees and comments are not changed: text and dependencies
+  item, named by its natural key, or opens it again. Only the fields given are
+  changed, out of `title`, `status`, `startDate` and `dueDate`. Text,
+  dependencies, assignees and comments are not changed: text and dependencies
   are changed in Plane itself. A date cannot be removed. No field to change, a
   day that does not exist and a due date before the start date are refused.
   A new title needs a letter or digit and may not hold a mark this connector
   reserves. It is refused when the stored title holds words behind its key
   marker or another such mark.
+  `status` can only be `todo`, which opens a done or cancelled item again; an
+  item in the backlog, in progress or blocked is refused. It is refused too when
+  the status block does not stand once in the text with its status in a paragraph
+  of its own, and when a plain copy that Plane returns is not the whole text of
+  the item. Only the word of the status is changed in the text.
   A call whose values are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
@@ -81,8 +86,10 @@ key; an unknown or ambiguous key is refused before any write.
 
 One limit of an update: Plane compares start and due date only when one request
 carries both, so the connector compares a single given date with the stored one.
-Before a new title the connector reads the item once more and refuses the change
-when its title or a date is another one by then. Plane has no conditional write,
+When a title or a status is named, the connector reads the item once more before
+it writes. It refuses the change when the title or a date is another one by then
+or when the named fields would now need another change. After the write each named
+field is read back. Plane has no conditional write,
 so an edit saved after that read is not noticed.
 
 Every tool declares the five markings of the MCP standard: a title and whether

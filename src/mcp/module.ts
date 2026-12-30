@@ -181,13 +181,14 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
   // without a model calls it only on a card a person released. Which fields
   // change differs from call to call, so such a step gives the object as
   // `itemJson`, as the create step does. The handler's strict check refuses any
-  // other field, so status, assignees and comments cannot be set through it.
+  // other field and any status but `todo`, so it closes nothing, and text,
+  // dependencies, assignees and comments cannot be set through it.
   server.registerTool(
     "plane_work_item_update",
     {
       title: "plane_work_item_update",
       description:
-        "Changes the title, start and due date of a work item: the item with this `naturalKey` in the configured Plane project. Only the fields given are changed, out of `title`, `startDate` and `dueDate`. The description (text, status, dependencies), assignees and comments are not changed; text and dependencies are changed in Plane itself. A date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, a title without a letter or digit or with a mark this connector reserves, a new title for an item whose title holds words behind its key marker or another such mark, a day that does not exist, and a due date before the start date.",
+        "Changes the title, start and due date of a work item, or opens it again when it is closed: the item with this `naturalKey` in the configured Plane project. Only the fields given are changed, out of `title`, `status`, `startDate` and `dueDate`. `status` can only be `todo`, for an item that is done or cancelled. Text, dependencies, assignees and comments are not changed; text and dependencies are changed in Plane itself. A date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, a title without a letter or digit or with a mark this connector reserves, `status` for an item in the backlog, in progress or blocked, for one whose status block no longer has the form this connector writes and for one whose plain copy of the text differs, a new title for an item whose title holds words behind its key marker or another such mark, a day that does not exist, and a due date before the start date.",
       annotations: {
         title: "Update a Plane work item",
         readOnlyHint: false,

@@ -1347,7 +1347,12 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
  *  PATCH that changes only the fields it is sent. */
 function statefulPlane(
   items: Array<Record<string, unknown>>,
-  opts: { drop?: string; clears?: string; edit?: Record<string, unknown> } = {},
+  opts: {
+    drop?: string;
+    clears?: string;
+    edit?: Record<string, unknown>;
+    stores?: (item: Record<string, unknown>) => Record<string, unknown>;
+  } = {},
 ) {
   const writes: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
@@ -1361,6 +1366,7 @@ function statefulPlane(
         if (field !== opts.drop) target[field] = value;
       }
       if (opts.clears) target[opts.clears] = null;
+      if (opts.stores) Object.assign(target, opts.stores(target));
       return jsonResponse(200, target);
     }
     if (url.includes("/work-items/?")) return jsonResponse(200, { results: items, next_page_results: false });
@@ -1442,17 +1448,17 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(value.item).toMatchObject({ status: "in_progress", assigneeIds: ["member-1"], dependsOn: ["proj1/plan"] });
   });
 
-  // Breaks if a text, dependencies, status, assignees or comments become
+  // Breaks if a text, dependencies, a closing status, assignees or comments become
   // settable through the tool. The date beside the field is a valid change, so
   // only the field itself can cause the refusal.
-  it("a body, dependency, status, assignee or comment field is refused with no Plane call", async () => {
+  it("a body, dependency, assignee or comment field, and a closing status, is refused with no Plane call", async () => {
     const writes = statefulPlane([storedItem()]);
     const extras = { body: "b", dependsOn: [], status: "done", assigneeIds: [], comment: "x" };
     for (const [field, extra] of Object.entries(extras)) {
       const { isError, value } = await update({ naturalKey: KEY, dueDate: "2026-07-20", [field]: extra });
       expect(isError).toBe(true);
       expect(value.error.code).toBe("validation");
-      expect(value.error.message).toMatch(new RegExp(`Unrecognized key.*${field}`));
+      expect(value.error.message).toMatch(field === "status" ? /^status: .*"todo"/ : new RegExp(`Unrecognized key.*${field}`));
     }
     expect(writes).toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1506,7 +1512,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       expect(isError).toBe(true);
       expect(value.error).toEqual({
         code: "validation",
-        message: "name at least one field to change: title, startDate or dueDate",
+        message: "name at least one field to change: title, status, startDate or dueDate",
       });
     }
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1634,9 +1640,9 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const tool = tools.get("plane_work_item_update")!;
     const ok = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-20" }));
     expect(ok.structuredContent.updated).toBe(true);
-    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-25", status: "done" }));
+    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-25", body: "b" }));
     expect(refused.structuredContent.error.code).toBe("validation");
-    expect(refused.structuredContent.error.message).toMatch(/Unrecognized key.*status/);
+    expect(refused.structuredContent.error.message).toMatch(/Unrecognized key.*body/);
     expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }]);
   });
 
@@ -1829,5 +1835,215 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       code: "write_verification",
       message: "Plane does not hold work item wi-9 as it should after the change: title",
     });
+  });
+});
+
+describe("plane_work_item_update: opening a closed item again (cinatra#7957)", () => {
+  const DEPS = "<p>deps: proj1/plan</p>";
+  const block = (status: string, deps = DEPS) =>
+    `<p>[cinatra-work-store]</p><p>status: ${status}</p>${deps}<p>[/cinatra-work-store]</p>`;
+  const TEXT = '<p class="x"><strong>Do the build</strong></p><p>twice</p><p></p>';
+  const html = (status: string) => `<div>${TEXT}${block(status)}</div>`;
+  /** What a plain copy of this HTML says, one line for each paragraph. */
+  const copyOf = (stored: unknown) => String(stored).replace(/<\/p>/g, "\n").replace(/<[^>]*>/g, "");
+  const COPIES = ["description_stripped", "description"] as const;
+  const item = (status: string, over: Record<string, unknown> = {}) => storedItem({ description_html: html(status), ...over });
+  const direct = (fields: Record<string, unknown>) => planeWorkStore.updateWorkItemFields({ id: "wi-9", naturalKey: KEY, fields });
+  type Plane = Parameters<typeof statefulPlane>[1];
+  /** The bodies of the writes, and the answer or the refusal. */
+  const run = async (stored: Record<string, unknown>, fields: Record<string, unknown>, plane?: Plane) => {
+    const writes = statefulPlane([stored], plane);
+    const answer = await direct(fields).catch((err: { code: string; message: string }) => ({ code: err.code, message: err.message }));
+    return { sent: writes.map((write) => write.body), answer };
+  };
+  const conflict = (message: string) => ({ sent: [], answer: { code: "conflict", message: `${message}; nothing was changed` } });
+
+  it.each(["done", "cancelled"])("a %s item is todo again, and only that word of its text is another one", async (status) => {
+    const around = (word: string) => `<div>${TEXT}<p>status: ${status}</p>${block(word)}<p>status: ${status}</p></div>`;
+    const writes = statefulPlane([storedItem({ description_html: around(status) })]);
+    const { value } = await update({ naturalKey: KEY, status: "todo" });
+    expect(writes.map((write) => write.body)).toEqual([{ description_html: around("todo") }]);
+    expect(value).toMatchObject({ updated: true, item: { title: "Build the thing", status: "todo", dependsOn: ["proj1/plan"], assigneeIds: ["member-1"] } });
+  });
+
+  it("title, status and date go in one write", async () => {
+    const { sent, answer } = await run(item("done"), { title: "New", status: "todo", dueDate: "2026-07-20" });
+    expect(sent).toEqual([{ name: "New [cinatra-work:proj1/build]", target_date: "2026-07-20", description_html: html("todo") }]);
+    expect(answer).toMatchObject({ updated: true, item: { title: "New", status: "todo", dueDate: "2026-07-20" } });
+  });
+
+  it("an item that is todo already is not written, and beside a title only the title is", async () => {
+    expect(await run(item("todo"), { status: "todo" })).toMatchObject({ sent: [], answer: { updated: false, item: { status: "todo" } } });
+    const { sent, answer } = await run(item("todo"), { status: "todo", title: "New" });
+    expect(sent).toEqual([{ name: "New [cinatra-work:proj1/build]" }]);
+    expect(answer).toMatchObject({ updated: true, item: { title: "New", status: "todo" } });
+  });
+
+  it.each(["backlog", "in_progress", "blocked"])("an item in %s is refused, also beside a title", async (status) => {
+    for (const fields of [{ status: "todo" }, { status: "todo", title: "New" }]) {
+      expect(await run(item(status), fields)).toEqual(
+        conflict(`work item wi-9 is not closed (its status is ${status}); status todo only opens a closed item again`),
+      );
+    }
+  });
+
+  it.each(["backlog", "in_progress", "blocked", "done", "cancelled"])("the status %s cannot be set, with no Plane call", async (status) => {
+    statefulPlane([item("done")]);
+    expect((await update({ naturalKey: KEY, status, dueDate: "2026-07-20" })).value.error.code).toBe("validation");
+    await expect(direct({ status, dueDate: "2026-07-20" })).rejects.toMatchObject({ code: "validation" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Breaks if an item is refused after a person has edited its text in Plane: the
+  // editor gives every paragraph an id of its own, and an alignment on request.
+  it.each([
+    ["a class", () => 'class="editor-paragraph-block"'],
+    ["a class and an id", (n: number) => `class="editor-paragraph-block" data-id="0b9f3c1e-5d2a-4c7b-9e10-00000000000${n}"`],
+    ["an id, an alignment and a class", (n: number) => `data-id="0b9f3c1e-5d2a-4c7b-9e10-00000000000${n}" style="text-align: center" class="editor-paragraph-block"`],
+  ])("a text as the editor of Plane saves it, with %s on each paragraph, is kept to the letter", async (_what, attributes) => {
+    const edited = (status: string) => {
+      let n = 0;
+      return `<p>A word</p>${block(status)}`.replace(/<p>/g, () => `<p ${attributes(++n)}>`);
+    };
+    const { sent, answer } = await run(storedItem({ description_html: edited("done") }), { status: "todo" });
+    expect(sent).toEqual([{ description_html: edited("todo") }]);
+    expect(answer).toMatchObject({ updated: true, item: { body: "A word", status: "todo", dependsOn: ["proj1/plan"] } });
+  });
+
+  it.each(["<p>deps: </p>", "<p>deps: proj1/plan | proj1/x</p>", '<p>deps: <a href="#">proj1/plan</a>|proj1/x</p>', "<p>deps: proj1/plan|status: blocked</p>", ""])(
+    "the dependencies %j stay as they stand",
+    async (deps) => {
+      const stored = (status: string) => `<div>${TEXT}${block(status, deps)}</div>`;
+      const { sent, answer } = await run(storedItem({ description_html: stored("done") }), { status: "todo" });
+      expect(sent).toEqual([{ description_html: stored("todo") }]);
+      expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
+    },
+  );
+
+  it.each<[string, string | null]>([
+    ["is missing", TEXT],
+    ["is no text at all", null],
+    ["stands in no paragraphs", html("done").replace(/<\/?p>/g, " ")],
+    ["stands in other elements", html("done").replace(/<p>/g, "<pre>")],
+    ["has no end", html("done").replace("<p>[/cinatra-work-store]</p>", "")],
+    ["has no status", html("done").replace("<p>status: done</p>", "")],
+    ["has an unknown status", html("closed")],
+    ["has a word behind the status", html("done today")],
+    ["has a formatted status", html("<b>done</b>")],
+    ["is there twice", html("done") + block("done")],
+    ["is there a second time with a formatted mark", html("done") + block("done").replaceAll("cinatra-", "<b>cinatra</b>-")],
+  ])("a status block that %s is refused for a status, and not for a title and a date", async (_what, stored) => {
+    const over = { description_html: stored, ...(stored === null ? { description: copyOf(html("done")) } : {}) };
+    for (const fields of [{ status: "todo" }, { status: "todo", title: "New" }]) {
+      expect(await run(storedItem(over), fields)).toEqual(
+        conflict("the status block in the text of work item wi-9 is missing or not as this connector wrote it"),
+      );
+    }
+    const { sent, answer } = await run(storedItem(over), { title: "New", dueDate: "2026-07-20" });
+    expect(sent).toEqual([{ name: "New [cinatra-work:proj1/build]", target_date: "2026-07-20" }]);
+    expect(answer).toMatchObject({ updated: true });
+  });
+
+  // Every named field is asked again directly before the write, also one that needed
+  // no change at the first read.
+  const TEXT_CHANGED = "the text or the status of work item wi-9 was changed meanwhile";
+  const HEAD_CHANGED = "the title or a date of work item wi-9 was changed meanwhile";
+  it.each<[string, string, Record<string, unknown>, Record<string, unknown>, string]>([
+    ["the text", "done", { status: "todo" }, { description_html: `<div><p>Mine</p>${block("done")}</div>` }, TEXT_CHANGED],
+    ["the form of the text", "done", { status: "todo" }, { description_html: html("done").replace(/<.?strong>/g, "") }, TEXT_CHANGED],
+    ["the status", "done", { status: "todo" }, { description_html: html("cancelled") }, TEXT_CHANGED],
+    ["the status to the asked one", "done", { status: "todo" }, { description_html: html("todo") }, TEXT_CHANGED],
+    ["the status that was right", "todo", { status: "todo", title: "New" }, { description_html: html("done") }, TEXT_CHANGED],
+    ["the status that was right", "todo", { status: "todo", dueDate: "2026-07-20" }, { description_html: html("cancelled") }, TEXT_CHANGED],
+    ["the status that was right", "todo", { status: "todo", title: "New" }, { description_html: html("blocked") }, "work item wi-9 is not closed (its status is blocked); status todo only opens a closed item again"],
+    ["a plain copy", "done", { status: "todo" }, { description: "Mine" }, "a plain copy of the text of work item wi-9 does not say the same as the item"],
+    ["the title", "done", { status: "todo" }, { name: "Mine [cinatra-work:proj1/build]" }, HEAD_CHANGED],
+    ["a date", "done", { status: "todo" }, { start_date: "2026-07-11" }, HEAD_CHANGED],
+    ["the title that was right", "done", { title: "Build the thing", dueDate: "2026-07-20" }, { name: "Mine [cinatra-work:proj1/build]" }, HEAD_CHANGED],
+  ])("%s, of a %s item, is changed after the first read: %o is refused with no write", async (_what, status, fields, edit, message) => {
+    expect(await run(item(status), fields, { edit })).toEqual(conflict(message));
+  });
+
+  it("a text that a person saves meanwhile does not stop a title beside a status that is right", async () => {
+    const mine = `<div><p>Mine</p>${block("todo")}</div>`;
+    const { sent, answer } = await run(item("todo"), { status: "todo", title: "New" }, { edit: { description_html: mine } });
+    expect(sent).toEqual([{ name: "New [cinatra-work:proj1/build]" }]);
+    expect(answer).toMatchObject({ updated: true, item: { title: "New", body: "Mine", status: "todo" } });
+  });
+
+  // Every named field is asked of what Plane holds after the write.
+  const lost = (fields: string) => ({ code: "write_verification", message: `Plane does not hold work item wi-9 as it should after the change: ${fields}` });
+  it.each<[string, (sent: string) => string | null, string]>([
+    ["leaves the text out", () => null, "status, body"],
+    ["keeps the old one", () => html("done"), "status, body"],
+    ["puts something else around it", (sent) => `<div><p>x</p>${sent}</div>`, "body"],
+    ["drops an empty line", (sent) => sent.replace("<p></p>", ""), "body"],
+    ["drops the dependencies", (sent) => sent.replace(" proj1/plan", ""), "body"],
+  ])("a Plane that %s is write_verification", async (_what, stores, fields) => {
+    const { sent, answer } = await run(item("done"), { status: "todo" }, { stores: (held) => ({ description_html: stores(String(held.description_html)) }) });
+    expect(sent).toEqual([{ description_html: html("todo") }]);
+    expect(answer).toEqual(lost(fields));
+  });
+
+  it.each<[Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, string]>([
+    [{ status: "todo", dueDate: "2026-07-20" }, { target_date: "2026-07-20" }, { description_html: html("done") }, "status"],
+    [{ title: "Build the thing", dueDate: "2026-07-20" }, { target_date: "2026-07-20" }, { name: "Mine [cinatra-work:proj1/build]" }, "title"],
+  ])("%o where one was right already and is another one after the write is write_verification", async (fields, written, stores, name) => {
+    const { sent, answer } = await run(item("todo"), fields, { stores: () => stores });
+    expect(sent).toEqual([written]);
+    expect(answer).toEqual(lost(name));
+  });
+
+  it("paragraphs without a <div> around them are confirmed when Plane adds it", async () => {
+    const { sent, answer } = await run(storedItem({ description_html: `${TEXT}${block("done")}` }), { status: "todo" }, {
+      stores: (held) => ({ description_html: `<div>${held.description_html}</div>` }),
+    });
+    expect(sent).toEqual([{ description_html: `${TEXT}${block("todo")}` }]);
+    expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
+  });
+
+  // The table: a plain copy made from the stored HTML, and what is done to it. Each row
+  // is run with the copy as it is before the write and as it is behind it.
+  const SAME: Array<[string, (copy: string) => unknown]> = [
+    ["the same", (copy) => copy],
+    ["missing", () => null],
+    ["blank", () => " \n\u00a0"],
+    ["in a form that is no text", () => ({ type: "doc" })],
+    ["with other blanks at line ends", (copy) => `\n${copy.replace(/\n/g, " \u00a0\r\n")}`],
+  ];
+  const OTHER: Array<[string, (copy: string) => unknown]> = [
+    ["with another word", (copy) => copy.replace("twice", "once")],
+    ["with its lines joined", (copy) => copy.replace(/\n/g, " ")],
+    ["with two lines joined", (copy) => copy.replace("build\ntwice", "build twice")],
+    ["with another status", (copy) => copy.replace(/status: \w+/, "status: cancelled")],
+    ["with a word behind the status", (copy) => copy.replace(/status: \w+/, "$& more")],
+    ["with a line behind the status", (copy) => copy.replace(/status: \w+/, "$&\nmore")],
+    ["with other dependencies", (copy) => copy.replace("proj1/plan", "proj1/other")],
+    ["without the closing mark", (copy) => copy.replace("[/cinatra-work-store]", "")],
+    ["without the closing mark and with text behind the status", (copy) => copy.replace(/(status: \w+)[^]*/, "$1\nmore")],
+    ["without the block", (copy) => copy.replace(/\[cinatra[^]*/, "")],
+    ["with a text behind the block", (copy) => `${copy}\nmore`],
+    ["with a second block", (copy) => `${copy}\n${copy}`],
+  ];
+  const rows = (cases: typeof SAME) => COPIES.flatMap((name) => cases.map(([what, make]) => ({ name, what, make })));
+
+  it.each(rows(SAME))("$name $what is no other text, before the write and behind it", async ({ name, make }) => {
+    const { sent, answer } = await run(item("done", { [name]: make(copyOf(html("done"))) }), { status: "todo" }, {
+      stores: (held) => ({ [name]: make(copyOf(held.description_html)) }),
+    });
+    expect(sent).toEqual([{ description_html: html("todo") }]);
+    expect(answer).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan"] } });
+  });
+
+  it.each(rows(OTHER))("$name $what is refused before the write and is no confirmation behind it", async ({ name, make }) => {
+    for (const [status, fields] of [["done", { status: "todo" }], ["todo", { status: "todo", title: "New" }]] as const) {
+      expect(await run(item(status, { [name]: make(copyOf(html(status))) }), fields)).toEqual(
+        conflict("a plain copy of the text of work item wi-9 does not say the same as the item"),
+      );
+    }
+    const opened = await run(item("done"), { status: "todo" }, { stores: (held) => ({ [name]: make(copyOf(held.description_html)) }) });
+    expect(opened).toEqual({ sent: [{ description_html: html("todo") }], answer: lost("status") });
+    const titled = await run(item("todo"), { status: "todo", title: "New" }, { stores: (held) => ({ [name]: make(copyOf(held.description_html)) }) });
+    expect(titled).toEqual({ sent: [{ name: "New [cinatra-work:proj1/build]" }], answer: lost("status") });
   });
 });
