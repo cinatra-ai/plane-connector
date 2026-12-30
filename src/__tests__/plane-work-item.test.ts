@@ -1,10 +1,9 @@
-// The one shape of a Plane work item, and that the store reads no item without it.
+// The shape of a Plane work item, and the names that no address is built with.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _resetPlaneDepsForTests, registerPlaneConnector } from "../deps";
 import { planeProjectsListHandler } from "../mcp/handlers";
 import { planeRest } from "../plane-rest-call";
 import { isPlaneWorkItem } from "../plane-work-item";
-import { planeWorkStore } from "../plane-work-store";
 
 const fetchMock = vi.fn();
 const connectedTo = (workspaceSlug: string, projectId: string) =>
@@ -70,31 +69,6 @@ describe("the shape of a work item", () => {
     [{ id: "wi-1", name: "x", description: {}, assignees: ["u-1"], updated_at: "2026-07-01T00:00:00Z", state: 7 }],
   ])("%j is a work item", (value) => {
     expect(isPlaneWorkItem(value)).toBe(true);
-  });
-});
-
-describe("the store refuses what is no work item, with the code of a failed answer", () => {
-  const answers = (body: unknown) => fetchMock.mockImplementation(async () => new Response(JSON.stringify(body), { status: 200 }));
-  const refusal = {
-    name: "PlaneWorkStoreError",
-    code: "transport",
-    message: expect.stringContaining("failed to parse Plane REST response as JSON"),
-  };
-
-  // An empty answer to the read of one item says that there is none, as before.
-  it.each(NO_ITEM.filter(([, value]) => value !== null))("read by its id: %s", async (_what, value) => {
-    answers(value);
-    await expect(planeWorkStore.getWorkItem({ id: "wi-1" })).rejects.toMatchObject(refusal);
-  });
-
-  it.each(NO_ITEM)("found by a search: %s", async (_what, value) => {
-    answers({ results: [value] });
-    await expect(planeWorkStore.listWorkItems()).rejects.toMatchObject(refusal);
-  });
-
-  it("an item with only an id is read", async () => {
-    answers({ id: "wi-1" });
-    await expect(planeWorkStore.getWorkItem({ id: "wi-1" })).resolves.toMatchObject({ id: "wi-1", title: "", status: "backlog" });
   });
 });
 

@@ -111,9 +111,6 @@ export function decryptPlanePat(config: PlaneInstanceConfig): string {
  *  authenticates and that the workspace and the project resolve. */
 export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
 
-/** What is said of an answer that is not what was asked for. */
-export const NOT_READABLE = "failed to parse Plane REST response as JSON";
-
 /** The most that is kept of an answer to the check below: far more than one work
  *  item with a long text. */
 const PROBE_MAX_BYTES = 5 * 1024 * 1024;
@@ -173,7 +170,7 @@ export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pa
   }
   const rows = Array.isArray(list) ? list : (list as { results?: unknown } | null | undefined)?.results;
   if (!Array.isArray(rows) || !rows.every(isPlaneWorkItem)) {
-    throw new PlaneRestError(200, NOT_READABLE);
+    throw new PlaneRestError(200, "failed to parse Plane REST response as JSON");
   }
 }
 
@@ -257,7 +254,7 @@ export async function planeRest<T = unknown>(
   } catch (err) {
     throw new PlaneRestError(
       response.status,
-      `${NOT_READABLE}: ${err instanceof Error ? err.message : String(err)}`,
+      `failed to parse Plane REST response as JSON: ${err instanceof Error ? err.message : String(err)}`,
       text.slice(0, 500),
     );
   }

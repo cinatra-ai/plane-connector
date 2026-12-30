@@ -61,8 +61,7 @@ import "server-only";
 // is single-writer per project per tick under that lease).
 
 import { TRIGGER_MARKER_PREFIX } from "./plane-connector";
-import { NOT_READABLE, planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
-import { isPlaneWorkItem, type PlaneWorkItem } from "./plane-work-item";
+import { planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
 
 const PROVIDER_ID = "plane";
 
@@ -176,6 +175,19 @@ export class PlaneWorkStoreError extends Error {
     this.cause = cause;
   }
 }
+
+// ── Raw Plane work-item shape (subset this store reads) ─────────────────────
+type PlaneWorkItem = {
+  id: string;
+  name?: string;
+  description_stripped?: string | null;
+  description?: string | null;
+  description_html?: string | null;
+  start_date?: string | null;
+  target_date?: string | null;
+  assignees?: string[] | null;
+  updated_at?: string | null;
+};
 
 // LIVE-SMOKE-PROVEN (real Plane CE round-trip): Plane CE public API v1 persists
 // the rich-text `description_html` and returns NEITHER `description_stripped` NOR
@@ -431,7 +443,7 @@ function contentHash(item: PmWorkItemLocal): string {
 }
 
 /** Recover the natural key from a Plane work-item title marker, or null. */
-function naturalKeyFromName(name: string | null | undefined): string | null {
+function naturalKeyFromName(name: string | undefined): string | null {
   if (!name) return null;
   const start = name.indexOf(MARKER_PREFIX);
   if (start === -1) return null;
@@ -521,16 +533,9 @@ async function rest<T>(
   }
 }
 
-/** An item as Plane answered it, or a refusal when it has not the shape of one. */
-function asWorkItem(raw: unknown): PlaneWorkItem {
-  if (isPlaneWorkItem(raw)) return raw;
-  throw new PlaneWorkStoreError("transport", `Plane answered with no work item that can be read: ${NOT_READABLE}`);
-}
-
 async function getRawById(id: string): Promise<PlaneWorkItem | null> {
   try {
-    const raw = await rest<unknown>("GET", `/work-items/${encodeURIComponent(id)}/`);
-    return raw === null ? null : asWorkItem(raw);
+    return await rest<PlaneWorkItem>("GET", `/work-items/${encodeURIComponent(id)}/`);
   } catch (err) {
     if (err instanceof PlaneWorkStoreError && err.code === "not_found") return null;
     throw err;
@@ -569,9 +574,8 @@ async function listAllByMarker(markerSubstring: string): Promise<PlaneWorkItem[]
     }`;
     const list = await rest<PlaneListResponse>("GET", q);
     const rows = Array.isArray(list) ? list : (list?.results ?? []);
-    for (const row of rows) {
-      const w = asWorkItem(row);
-      if (!seen.has(w.id) && (w.name ?? "").includes(markerSubstring)) {
+    for (const w of rows) {
+      if (w.id && !seen.has(w.id) && (w.name ?? "").includes(markerSubstring)) {
         seen.add(w.id);
         out.push(w);
       }

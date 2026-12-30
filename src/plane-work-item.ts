@@ -1,9 +1,9 @@
 import { z } from "zod";
 
-// The one shape of a Plane work item. The check before a save and the work-item
-// store both ask it, so a connection is not stored for answers that the store
-// cannot read. A field that is absent or null is allowed; a field of another type
-// is not.
+// The shape of a Plane work item: the fields that the work-item store reads, with
+// the types it expects. The check before a save asks it, so a connection is not
+// stored for answers that the store cannot read. A field that is absent or null is
+// allowed; a field of another type is not.
 const shape = z.object({
   id: z.string().refine((id) => id.trim() !== ""),
   name: z.string().nullish(),
@@ -18,8 +18,6 @@ const shape = z.object({
   updated_at: z.string().nullish(),
 });
 
-export type PlaneWorkItem = z.infer<typeof shape>;
-
-export function isPlaneWorkItem(value: unknown): value is PlaneWorkItem {
+export function isPlaneWorkItem(value: unknown): boolean {
   return shape.safeParse(value).success;
 }
