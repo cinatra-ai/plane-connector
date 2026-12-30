@@ -1845,7 +1845,8 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
   const TEXT = '<p class="x"><strong>Do the build</strong></p><p>twice</p><p></p>';
   const html = (status: string) => `<div>${TEXT}${block(status)}</div>`;
   /** What a plain copy of this HTML says, one line for each paragraph. */
-  const copyOf = (stored: unknown) => String(stored).replace(/<\/p>/g, "\n").replace(/<[^>]*>/g, "");
+  const copyOf = (stored: unknown) =>
+    String(stored).split("</p>").map((paragraph) => paragraph.split(/<[^>]*>/).join("")).join("\n");
   const COPIES = ["description_stripped", "description"] as const;
   const item = (status: string, over: Record<string, unknown> = {}) => storedItem({ description_html: html(status), ...over });
   const direct = (fields: Record<string, unknown>) => planeWorkStore.updateWorkItemFields({ id: "wi-9", naturalKey: KEY, fields });
