@@ -2060,7 +2060,7 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
       const good = String(right(state)[name]);
       const made = {
         missing: null,
-        joined: name === "description_html" ? `<div><p>${plain(state[0].replace("\n", " "), state[1], " ")}</p></div>` : plain(state[0].replace("\n", " "), state[1], " "),
+        joined: name === "description_html" ? `<div><p>${plain(state[0].replace(/\n/g, " "), state[1], " ")}</p></div>` : plain(state[0].replace(/\n/g, " "), state[1], " "),
         old: right(old)[name],
         "without a readable status": good.replace(`status: ${state[1]}`, "status: unknown"),
         blank: " \n\u00a0",
