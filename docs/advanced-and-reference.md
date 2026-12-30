@@ -63,12 +63,14 @@ project; an unknown input field is refused:
   `status`, `startDate` and `dueDate`. A `title` needs a letter or a digit. A new
   one is refused, and nothing is written, when the stored title is not in the form
   this connector writes, for example because a person added words behind the
-  marker, or because it was created with a space at its end. `body` replaces the whole text of the item, also what a person wrote
-  there; the status block stays. White space at its start and end is removed.
+  marker, or because it was created with a space at its end. A new `body` replaces the whole text of the item, also what a person wrote
+  there; the status block stays. A `body` that is the text there already is not
+  written, so its formatting stays. White space at its start and end is removed.
   `status` can only be `todo`, which opens a closed item again; an item in the
   backlog, in progress or blocked is refused. A new `body` or `status` is refused,
   and nothing is written, when the status block is missing, is there twice, was
-  changed by hand, or is not the one whose status every tool reads. The title and the dates can still be changed then. Dependencies,
+  changed by hand, or when one of the plain copies that Plane returns holds another
+  block or another text. The title and the dates can still be changed then. Dependencies,
   assignees and comments are not changed. A date cannot be removed. A `title` or
   `body` that holds one of the marks this connector uses itself, those of the
   trigger items included, is refused. No field to change, a day that does not exist

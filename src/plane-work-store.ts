@@ -895,16 +895,43 @@ function storedText(raw: PlaneWorkItem, name: "description_html" | (typeof PLAIN
   return typeof text === "string" ? text : null;
 }
 
-/** The plain text of `name`, or of the stored HTML when that copy holds none. */
-function plainText(raw: PlaneWorkItem, name: (typeof PLAIN_COPIES)[number]): string {
-  const copy = storedText(raw, name);
-  return copy?.trim() ? copy : stripHtmlToText(raw.description_html);
-}
-
 /** Whether two texts are the same but for white space: a plain copy of Plane can
  *  keep the line breaks in another way. */
 function isSameText(one: string | null | undefined, other: string | null | undefined): boolean {
   return withoutWhiteSpace(one ?? "") === withoutWhiteSpace(other ?? "");
+}
+
+/** The metadata block of an item and the text beside it, in the stored HTML and in
+ *  each plain copy that is filled. This is the one check before a new text or
+ *  status: what this connector did not write is not written over. So each of them
+ *  holds exactly the block of the stored HTML, once, and beside it the same text,
+ *  white space aside; anything else is refused. An empty copy holds nothing that
+ *  could be lost; whether it is filled after the write is asked there. */
+function readWrittenItem(raw: PlaneWorkItem): { block: WrittenBlock; texts: string[] } {
+  const block = findWrittenBlock(raw.description_html);
+  const filled = PLAIN_COPIES.map((name) => storedText(raw, name) ?? "").filter((copy) => copy.trim());
+  const read = [stripHtmlToText(raw.description_html), ...filled];
+  const texts = read.flatMap((text) => (block && textBesideBlock(text, block)) ?? []);
+  if (!block || texts.length < read.length) {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `the status block in the text of work item ${raw.id} is missing or not as this connector wrote it; nothing was changed`,
+    );
+  }
+  if (!texts.every((text) => isSameText(text, texts[0]))) throw copyConflict(raw);
+  return { block, texts };
+}
+
+/** A text in the form it is read back in from the stored HTML, whatever its line breaks. */
+function asRead(text: string): string {
+  return stripHtmlToText(textToHtml(text.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ")));
+}
+
+function copyConflict(raw: PlaneWorkItem): PlaneWorkStoreError {
+  return new PlaneWorkStoreError(
+    "conflict",
+    `a plain copy of the text of work item ${raw.id} does not hold what the item itself holds; nothing was changed`,
+  );
 }
 
 /** The new stored HTML for a new text or status `todo`, or null when it is there
@@ -914,13 +941,7 @@ function isSameText(one: string | null | undefined, other: string | null | undef
  *  be compared letter by letter. */
 function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): string | null {
   const html = raw.description_html ?? "";
-  const found = findWrittenBlock(html);
-  if (!found || PLAIN_COPIES.some((name) => textBesideBlock(plainText(raw, name), found) === null)) {
-    throw new PlaneWorkStoreError(
-      "conflict",
-      `the status block in the text of work item ${raw.id} is missing or not as this connector wrote it; nothing was changed`,
-    );
-  }
+  const { block: found, texts } = readWrittenItem(raw);
   const status = fields.status ?? found.status;
   if (status !== found.status && found.status !== "done" && found.status !== "cancelled") {
     throw new PlaneWorkStoreError(
@@ -933,8 +954,12 @@ function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): str
   if (fields.body !== undefined) {
     // Line breaks are sent as Plane keeps them: one "\n" each.
     const text = fields.body.replace(/\r\n?/g, "\n").trim();
-    const written = `${text ? `${textToHtml(text).replace(/\u00a0/g, "&nbsp;")}<p></p>` : ""}${block}`;
-    next = html === written ? html : `<div>${written}</div>`;
+    // Compared as text, before any HTML is made: a text that is read there already is
+    // no change, so bold words, links and all other formatting stay.
+    if (!texts.some((stored) => asRead(stored) === asRead(text))) {
+      const written = text ? `${textToHtml(text).replace(/\u00a0/g, "&nbsp;")}<p></p>` : "";
+      next = `<div>${written}${block}</div>`;
+    }
   }
   return next === html ? null : next;
 }
@@ -946,10 +971,7 @@ function assertPlainCopiesAgree(raw: PlaneWorkItem): void {
   if (!findWrittenBlock(raw.description_html)) return;
   const stored = stripHtmlToText(raw.description_html);
   if (PLAIN_COPIES.every((name) => isSameText(storedText(raw, name) ?? stored, stored))) return;
-  throw new PlaneWorkStoreError(
-    "conflict",
-    `a plain copy of the text of work item ${raw.id} does not hold what the item itself holds; nothing was changed`,
-  );
+  throw copyConflict(raw);
 }
 
 /** The write body that changes `raw` to the named fields, holding only the
@@ -1034,7 +1056,7 @@ function isDescriptionConfirmed(
     const copy = storedText(after, name);
     if (copy === null) return storedText(before, name) === null;
     const beside = textBesideBlock(copy, blockSent);
-    return beside !== null && isSameText(beside, body ?? textBesideBlock(plainText(before, name), blockBefore));
+    return beside !== null && isSameText(beside, body ?? textBesideBlock(stripHtmlToText(before.description_html), blockBefore));
   });
 }
 

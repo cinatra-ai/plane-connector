@@ -2106,6 +2106,97 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     }
   });
 
+  // The one rule for the stored HTML and both plain copies: what the connector did not
+  // write is not written over. Each combination of the copies, on a text that a person
+  // formatted, with the text that is there already and with a new one.
+  const FORMATTED = '<div><p><strong>Do</strong> the <a href="http://example.test/a">build</a></p><ul><li><p>at&nbsp;home &amp; away</p></li></ul>';
+  const FORMATTED_TEXT = "Do the build\nat home & away";
+  const copyText = (words: string, status = "done") => `${words}\n\n[cinatra-work-store]\nstatus: ${status}\ndeps: proj1/plan\n[/cinatra-work-store]`;
+  const COPIES: Array<[string, unknown, unknown, "written" | "text differs" | "block differs"]> = [
+    ["none", undefined, undefined, "written"],
+    ["the first", copyText(FORMATTED_TEXT), undefined, "written"],
+    ["the second", undefined, copyText(FORMATTED_TEXT), "written"],
+    ["both", copyText(FORMATTED_TEXT), copyText(FORMATTED_TEXT), "written"],
+    ["both, one with other line breaks", copyText(FORMATTED_TEXT.replace("\n", "\n\n")), copyText(FORMATTED_TEXT), "written"],
+    ["the first, with another text", copyText("Another"), undefined, "text differs"],
+    ["the second, with another text", undefined, copyText("Another"), "text differs"],
+    ["both, the first with another text", copyText("Another"), copyText(FORMATTED_TEXT), "text differs"],
+    ["both, the second with another text", copyText(FORMATTED_TEXT), copyText("Another"), "text differs"],
+    ["both, with the same other text", copyText("Another"), copyText("Another"), "text differs"],
+    ["both, the first with another block", copyText(FORMATTED_TEXT, "todo"), copyText(FORMATTED_TEXT), "block differs"],
+    ["both, the second with another block", copyText(FORMATTED_TEXT), copyText(FORMATTED_TEXT, "todo"), "block differs"],
+  ];
+  it.each(COPIES)("a formatted text with these plain copies filled: %s; the same text again keeps the formatting, a new one replaces it only where all agree (cinatra#7957)", async (_what, first, second, expected) => {
+    const html = `${FORMATTED}<p></p>${DONE}</div>`;
+    const over = { description_stripped: first, description: second };
+    const now = (words: string, status: string) => ({
+      ...(first !== undefined && { description_stripped: copyText(words, status) }),
+      ...(second !== undefined && { description: copyText(words, status) }),
+    });
+    const refusal = expected === "text differs" ? COPY_DIFFERS : NOT_THE_BLOCK;
+    const cases: Array<[Record<string, string>, string, string, Array<Record<string, unknown>>]> = [
+      [{ body: FORMATTED_TEXT }, FORMATTED_TEXT, "done", []],
+      [{ body: ` ${FORMATTED_TEXT.replace("at home", "at\u00a0home")}\r\n` }, FORMATTED_TEXT, "done", []],
+      [{ body: FORMATTED_TEXT, title: "New" }, FORMATTED_TEXT, "done", [{ name: "New [cinatra-work:proj1/build]" }]],
+      [{ body: FORMATTED_TEXT, status: "todo" }, FORMATTED_TEXT, "todo", [{ description_html: html.replace("status: done", "status: todo") }]],
+      [{ status: "todo" }, FORMATTED_TEXT, "todo", [{ description_html: html.replace("status: done", "status: todo") }]],
+      [{ body: "New" }, "New", "done", [{ description_html: `<div><p>New</p><p></p>${DONE}</div>` }]],
+      [{ body: "Dothe build\nat home & away" }, "Dothe build\nat home & away", "done", [{ description_html: `<div><p>Dothe build</p><p>at home &amp; away</p><p></p>${DONE}</div>` }]],
+      [{ body: "" }, "", "done", [{ description_html: `<div>${DONE}</div>` }]],
+    ];
+    for (const [fields, words, status, sent] of cases) {
+      const items = holding(html, over);
+      // A write that leaves the description out leaves its copies as they are.
+      const writes = statefulPlane(items, { sets: sent.some((body) => "description_html" in body) ? now(words, status) : {} });
+      const { value } = await update({ naturalKey: KEY, ...fields });
+      if (expected === "written") {
+        expect([fields, value.updated ?? value.error]).toEqual([fields, sent.length > 0]);
+        expect(writes.map((w) => w.body)).toEqual(sent);
+      } else {
+        expect([fields, value.error]).toEqual([fields, refusal]);
+        expect(writes).toEqual([]);
+        expect(items[0]).toMatchObject({ description_html: html });
+      }
+    }
+  });
+
+  it.each(COPIES.filter(([, , , expected]) => expected === "written"))("the text that a tool answers can be sent back and changes nothing, also with words below the block; plain copies filled: %s (cinatra#7957)", async (_what, first, second) => {
+    for (const below of ["", "<p>below <em>it</em></p>", "<p></p><p></p><p>below</p>"]) {
+      const words = below.replace(/<p>|<\/?em>/g, "").replace(/<\/p>/g, "\n");
+      const copy = (text: unknown) => (typeof text === "string" ? `${text}\n${words}` : text);
+      const html = `${FORMATTED}<p></p>${DONE}${below}</div>`;
+      const writes = statefulPlane(holding(html, { description_stripped: copy(first), description: copy(second) }));
+      const read = (await update({ naturalKey: KEY, title: "Build the thing" })).value.item.body;
+      expect(read).toContain("Do the build");
+      if (below) expect(read).toContain("below");
+      expect((await update({ naturalKey: KEY, body: read })).value.updated).toBe(false);
+      expect(writes).toEqual([]);
+    }
+  });
+
+  it.each(["\r", "\r\n"])("a stored text with the line break %j keeps its formatting when it is sent back (cinatra#7957)", async (end) => {
+    const writes = statefulPlane(holding(`<div><p><strong>Do the build</strong>${end}</p><p>at home</p><p></p>${DONE}</div>`));
+    const read = (await update({ naturalKey: KEY, title: "Build the thing" })).value.item.body;
+    for (const body of [read, "Do the build\nat home", "Do the build\r\nat home"].slice(0, end === "\r" ? 3 : 1)) {
+      expect([body, (await update({ naturalKey: KEY, body })).value.updated]).toEqual([body, false]);
+    }
+    expect(writes).toEqual([]);
+  });
+
+  // A second block with one bold letter is seen in the text of the HTML only.
+  it.each(COPIES)("a second, partly bold block is never written over, whatever the plain copies hold: %s (cinatra#7957)", async (_what, first, second) => {
+    const bold = DONE.replace("proj1/plan", "proj1/other").replace(/cinatra-work-store/g, "<b>cinatra-work-store</b>");
+    for (const html of [`${FORMATTED}<p></p>${DONE}${bold}</div>`, `${FORMATTED}<p></p>${bold}${DONE}</div>`]) {
+      const items = holding(html, { description_stripped: first, description: second });
+      const writes = statefulPlane(items);
+      for (const fields of [{ body: FORMATTED_TEXT }, { body: "New" }, { body: "" }, { status: "todo" }, { body: "New", status: "todo", title: "New" }]) {
+        expect([fields, (await update({ naturalKey: KEY, ...fields })).value.error]).toEqual([fields, NOT_THE_BLOCK]);
+      }
+      expect(writes).toEqual([]);
+      expect(items[0]).toMatchObject({ description_html: html });
+    }
+  });
+
   it("a second plain copy without the block of the item is not confirmed and not written over (cinatra#7957)", async () => {
     const good = (status: string) => `Old\n\n[cinatra-work-store]\nstatus: ${status}\ndeps: proj1/plan\n[/cinatra-work-store]`;
     for (const [copy, beside] of [["description_stripped", "description"], ["description", "description_stripped"]]) {
