@@ -301,6 +301,8 @@ describe("connectPlaneAction asks Plane before it stores", () => {
   const refused = (status: number) => `Plane REST GET /work-items/?per_page=1 -> HTTP ${status}`;
   const NOT_REACHED = "upstream fetch failed (network/timeout)";
   const NO_LIST = "failed to parse Plane REST response as JSON";
+  /** Each character as the one byte of its number. */
+  const rawBytes = (text: string) => Uint8Array.from(text, (character) => character.charCodeAt(0));
   const brokenOff = (text: string) =>
     new Response(
       new ReadableStream<Uint8Array>({
@@ -325,6 +327,8 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     ["a list whose entry has an empty id", () => new Response(JSON.stringify([{ id: "" }]), { status: 200 }), NO_LIST],
     ["a list whose entry has a blank id", () => new Response(JSON.stringify([{ id: " " }]), { status: 200 }), NO_LIST],
     ["a list whose entry has a number for a name", () => new Response('[{"id":"wi-1","name":7}]', { status: 200 }), NO_LIST],
+    ["a list with a byte that is no UTF-8 in an id", () => new Response(rawBytes('[{"id":"\xff"}]'), { status: 200 }), NO_LIST],
+    ["a list with half a letter in a name", () => new Response(rawBytes('[{"id":"wi-1","name":"\xc3"}]'), { status: 200 }), NO_LIST],
     ["an answer that breaks off", () => brokenOff('[{"id":"wi-1"}]'), NOT_REACHED],
     ["half an answer", () => new Response('[{"id":"wi-1"', { status: 200 }), NO_LIST],
     [
@@ -424,7 +428,26 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     expect(saved).toHaveLength(1);
   });
 
-  it.each([{ results: [{ id: "wi-1", name: "x" }] }, [{ id: "wi-1" }], []])("the list %j is an answer", async (answer) => {
+  // Breaks if every entry is looked at: an answer can hold millions.
+  it("no entry of the list is read behind the first wrong one", async () => {
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+    const rows: unknown[] = [{ id: "wi-1" }, 7, 7];
+    const behind = vi.fn(() => 7);
+    Object.defineProperty(rows, 2, { get: behind });
+    const parse = vi.spyOn(JSON, "parse").mockReturnValueOnce(rows);
+    fetchMock.mockImplementation(async () => new Response("[]", { status: 200 }));
+    try {
+      await expect(connectPlaneAction(entered())).rejects.toThrow(NO_LIST);
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+    expect(behind).not.toHaveBeenCalled();
+    expect(saved).toEqual([]);
+  });
+
+  it.each([{ results: [{ id: "wi-1", name: "ü 漢" }] }, [{ id: "wi-1" }], []])("the list %j is an answer", async (answer) => {
     const { deps, saved } = makeDeps();
     registerPlaneConnector(deps);
     fetchMock.mockImplementation(async () => new Response(JSON.stringify(answer), { status: 200 }));

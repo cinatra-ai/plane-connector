@@ -115,18 +115,18 @@ export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
  *  item with a long text. */
 const PROBE_MAX_BYTES = 5 * 1024 * 1024;
 
-/** The text of an answer, or null when it is longer than the limit: reading stops
- *  with the first piece that passes it, and that piece is not kept. Throws only
- *  when the reading itself fails. */
-async function textWithinLimit(response: Response): Promise<string | null> {
+/** The bytes of an answer, or null when it has none or is longer than the limit:
+ *  reading stops with the first piece that passes it, and that piece is not kept.
+ *  Throws only when the reading itself fails. */
+async function bytesWithinLimit(response: Response): Promise<Uint8Array | null> {
   const reader = response.body?.getReader();
-  if (!reader) return "";
+  if (!reader) return null;
   // One buffer of the full size, so the number of the pieces costs no memory.
   const kept = new Uint8Array(PROBE_MAX_BYTES);
   let bytes = 0;
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) return new TextDecoder().decode(kept.subarray(0, bytes));
+    if (done) return kept.subarray(0, bytes);
     if (bytes + value.byteLength > PROBE_MAX_BYTES) {
       reader.cancel().catch(() => {});
       return null;
@@ -159,12 +159,13 @@ export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pa
     if (!response || response.status < 400) throw notReached();
     throw new PlaneRestError(response.status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${response.status}`);
   }
-  const text = await textWithinLimit(response).catch(() => {
+  const bytes = await bytesWithinLimit(response).catch(() => {
     throw notReached();
   });
   let list: unknown;
   try {
-    list = JSON.parse(text ?? "");
+    // Strict: a byte that is no UTF-8 makes the answer invalid, it is not replaced.
+    list = bytes && JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     list = undefined;
   }
