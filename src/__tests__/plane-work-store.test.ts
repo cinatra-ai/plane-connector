@@ -1347,7 +1347,13 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
  *  PATCH that changes only the fields it is sent. */
 function statefulPlane(
   items: Array<Record<string, unknown>>,
-  opts: { drop?: string; clears?: string; edit?: Record<string, unknown> } = {},
+  opts: {
+    drop?: string;
+    clears?: string;
+    edit?: Record<string, unknown>;
+    /** What Plane makes of an item when it stores a write. */
+    stores?: (item: Record<string, unknown>) => Record<string, unknown>;
+  } = {},
 ) {
   const writes: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
@@ -1361,6 +1367,7 @@ function statefulPlane(
         if (field !== opts.drop) target[field] = value;
       }
       if (opts.clears) target[opts.clears] = null;
+      if (opts.stores) Object.assign(target, opts.stores(target));
       return jsonResponse(200, target);
     }
     if (url.includes("/work-items/?")) return jsonResponse(200, { results: items, next_page_results: false });
@@ -1442,12 +1449,12 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(value.item).toMatchObject({ status: "in_progress", assigneeIds: ["member-1"], dependsOn: ["proj1/plan"] });
   });
 
-  // Breaks if a text, dependencies, status, assignees or comments become
-  // settable through the tool. The date beside the field is a valid change, so
-  // only the field itself can cause the refusal.
-  it("a body, dependency, status, assignee or comment field is refused with no Plane call", async () => {
+  // Breaks if dependencies, assignees or comments become settable through the
+  // tool. The date beside the field is a valid change, so only the field itself
+  // can cause the refusal.
+  it("a dependency, assignee or comment field is refused with no Plane call", async () => {
     const writes = statefulPlane([storedItem()]);
-    const extras = { body: "b", dependsOn: [], status: "done", assigneeIds: [], comment: "x" };
+    const extras = { dependsOn: [], assigneeIds: [], comment: "x" };
     for (const [field, extra] of Object.entries(extras)) {
       const { isError, value } = await update({ naturalKey: KEY, dueDate: "2026-07-20", [field]: extra });
       expect(isError).toBe(true);
@@ -1506,7 +1513,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       expect(isError).toBe(true);
       expect(value.error).toEqual({
         code: "validation",
-        message: "name at least one field to change: title, startDate or dueDate",
+        message: "name at least one field to change: title, body, status, startDate or dueDate",
       });
     }
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1634,9 +1641,9 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const tool = tools.get("plane_work_item_update")!;
     const ok = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-20" }));
     expect(ok.structuredContent.updated).toBe(true);
-    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-25", status: "done" }));
+    const refused = await tool.run(tool.schema.parse({ naturalKey: KEY, dueDate: "2026-07-25", dependsOn: [] }));
     expect(refused.structuredContent.error.code).toBe("validation");
-    expect(refused.structuredContent.error.message).toMatch(/Unrecognized key.*status/);
+    expect(refused.structuredContent.error.message).toMatch(/Unrecognized key.*dependsOn/);
     expect(writes.map((w) => w.body)).toEqual([{ target_date: "2026-07-20" }]);
   });
 
@@ -1828,6 +1835,250 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     await expect(direct({ title: "New" })).rejects.toMatchObject({
       code: "write_verification",
       message: "Plane does not hold work item wi-9 as it should after the change: title",
+    });
+  });
+});
+
+describe("plane_work_item_update: the text, and opening an item again (cinatra#7957)", () => {
+  const block = (status = "done", deps = " proj1/plan") =>
+    `<p>[cinatra-work-store]</p><p>status: ${status}</p><p>deps:${deps}</p><p>[/cinatra-work-store]</p>`;
+  const RICH = '<div><p class="x"><strong>Do the build</strong></p><p></p>';
+  const closed = (over: Record<string, unknown> = {}) => storedItem({ description_html: `${RICH}${block()}</div>`, ...over });
+  const direct = (fields: Record<string, unknown>) => planeWorkStore.updateWorkItemFields({ id: "wi-9", naturalKey: KEY, fields });
+  const sentBy = async (item: Record<string, unknown>, fields: Record<string, unknown>) => {
+    const writes = statefulPlane([item]);
+    const { value } = await update({ naturalKey: KEY, ...fields });
+    return { sent: writes.map((w) => w.body), value };
+  };
+
+  it("a new text takes the place of the whole text and keeps the block to the letter", async () => {
+    const stored = storedItem({ description_html: `${RICH}${block("in_progress")}<p>written behind it</p></div>` });
+    const { sent, value } = await sentBy(stored, { body: " Every Monday\r\n\r\n  at 08:00 " });
+    expect(sent).toEqual([
+      { description_html: `<div><p>Every Monday</p><p></p><p>  at 08:00</p><p></p>${block("in_progress")}</div>` },
+    ]);
+    expect(value).toMatchObject({
+      updated: true,
+      item: { title: "Build the thing", body: "Every Monday\n\n  at 08:00", status: "in_progress", dependsOn: ["proj1/plan"] },
+    });
+  });
+
+  it("an empty text leaves the block alone", async () => {
+    const { sent, value } = await sentBy(closed(), { body: "" });
+    expect(sent).toEqual([{ description_html: `<div>${block()}</div>` }]);
+    expect(value).toMatchObject({ updated: true, item: { body: null, status: "done" } });
+  });
+
+  it("special characters are stored as text and read back as they were", async () => {
+    const text = 'a < b & "c" \'d\' &nbsp; <b>e</b> $& 1\u00a0h';
+    const { sent, value } = await sentBy(closed(), { body: text });
+    expect(sent).toEqual([
+      { description_html: `<div><p>a &lt; b &amp; "c" 'd' &amp;nbsp; &lt;b&gt;e&lt;/b&gt; $&amp; 1&nbsp;h</p><p></p>${block()}</div>` },
+    ]);
+    expect(value.item.body).toBe(text.replace("\u00a0", " "));
+    expect((await update({ naturalKey: KEY, body: text })).value.updated).toBe(false);
+  });
+
+  it("title, text, status and date go in one write", async () => {
+    const { sent, value } = await sentBy(closed(), { title: "New", body: "Text", status: "todo", dueDate: "2026-07-20" });
+    expect(sent).toEqual([
+      {
+        target_date: "2026-07-20",
+        name: "New [cinatra-work:proj1/build]",
+        description_html: `<div><p>Text</p><p></p>${block("todo")}</div>`,
+      },
+    ]);
+    expect(value).toMatchObject({ updated: true, item: { title: "New", body: "Text", status: "todo", dueDate: "2026-07-20" } });
+  });
+
+  // Breaks if the text around the block is sent in another form than it is stored in.
+  it.each(["done", "cancelled"])("todo opens a %s item again and changes that word only", async (status) => {
+    const stored = `${RICH}<p>status: done</p>${block(status)}<p>behind</p></div>`;
+    const { sent, value } = await sentBy(storedItem({ description_html: stored }), { status: "todo" });
+    expect(sent).toEqual([{ description_html: `${RICH}<p>status: done</p>${block("todo")}<p>behind</p></div>` }]);
+    expect(value).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan"] } });
+  });
+
+  it("the block as the editor of Plane writes it back, with an empty list, is taken over", async () => {
+    const edited = (status: string) => block(status, "").replaceAll("<p>", '<p class="editor-paragraph-block">');
+    const { sent } = await sentBy(storedItem({ description_html: edited("done") }), { status: "todo", body: "Text" });
+    expect(sent).toEqual([{ description_html: `<div><p>Text</p><p></p>${edited("todo")}</div>` }]);
+  });
+
+  // Breaks if a good write is reported as lost for the <div> Plane puts around it.
+  it.each([[{ status: "todo" }], [{ status: "todo", title: "New" }]])("%o on paragraphs without a <div> around them is confirmed when Plane adds it", async (fields) => {
+    const paragraphs = (status: string) => `<p class="x">Do the build</p>${block(status)}`;
+    const writes = statefulPlane([storedItem({ description_html: paragraphs("done") })], {
+      stores: (item) => ({ description_html: `<div>${item.description_html}</div>` }),
+    });
+    expect((await update({ naturalKey: KEY, ...fields })).value).toMatchObject({ updated: true, item: { body: "Do the build", status: "todo" } });
+    expect(writes.map((w) => w.body.description_html)).toEqual([paragraphs("todo")]);
+  });
+
+  it("a text is there already with a line break that carries an attribute, and as the tools show it", async () => {
+    const stored = () => storedItem({ description_html: `<div><p>a<br class="x">b<br/>c</p>${block()}</div>` });
+    for (const body of ["a\nb\nc", "ab\nc"]) {
+      expect(await sentBy(stored(), { body })).toMatchObject({ sent: [], value: { updated: false, item: { body: "ab\nc" } } });
+    }
+    expect((await sentBy(stored(), { body: "abc" })).sent).toEqual([{ description_html: `<div><p>abc</p><p></p>${block()}</div>` }]);
+  });
+
+  it("a description that Plane returns in a form that is no text is left aside", async () => {
+    const { value } = await sentBy(closed({ description: { type: "doc" } }), { status: "todo" });
+    expect(value).toMatchObject({ updated: true, item: { status: "todo" } });
+  });
+
+  // Breaks if a repeated call writes, which would remove the bold words.
+  it.each([
+    ["the text that is there", { body: "Do the build" }],
+    ["the text with other ends", { body: "\n Do the build \r\n" }],
+    ["the status that is there", { status: "todo" }],
+    ["both", { body: "Do the build", status: "todo" }],
+  ])("%s is no change", async (_what, fields) => {
+    const { sent, value } = await sentBy(storedItem({ description_html: `${RICH}${block("todo")}</div>` }), fields);
+    expect(sent).toEqual([]);
+    expect(value).toMatchObject({ updated: false, item: { body: "Do the build", status: "todo" } });
+  });
+
+  // Breaks if a text is compared with its empty lines folded only.
+  it("one more empty line is a change, and the text as the tools read it is none", async () => {
+    const writes = statefulPlane([storedItem({ description_html: `<div><p>a</p><p></p><p>b</p><p></p>${block()}</div>` })]);
+    expect((await update({ naturalKey: KEY, body: "a\n\n\nb" })).value.updated).toBe(true);
+    expect(writes.map((w) => w.body)).toEqual([
+      { description_html: `<div><p>a</p><p></p><p></p><p>b</p><p></p>${block()}</div>` },
+    ]);
+    for (const body of ["a\n\n\nb", "a\n\nb"]) expect((await update({ naturalKey: KEY, body })).value.updated).toBe(false);
+  });
+
+  it.each(["backlog", "in_progress", "blocked"])("todo is refused for an item in %s, also beside a new text, with no write", async (status) => {
+    for (const fields of [{ status: "todo" }, { status: "todo", body: "Text" }]) {
+      const { sent, value } = await sentBy(storedItem({ description_html: `${RICH}${block(status)}</div>` }), fields);
+      expect(value.error).toEqual({
+        code: "conflict",
+        message: `work item wi-9 is not closed (its status is ${status}); status todo only opens a closed item again; nothing was changed`,
+      });
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["is missing", RICH],
+    ["stands in no paragraphs", `${RICH}${block().replace(/<\/?p>/g, " ")}</div>`],
+    ["has no end", `${RICH}${block().replace("<p>[/cinatra-work-store]</p>", "")}</div>`],
+    ["has no status", `${RICH}${block().replace("<p>status: done</p>", "")}</div>`],
+    ["has an unknown status", `${RICH}${block("closed")}</div>`],
+    ["has no dependencies", `${RICH}${block().replace("<p>deps: proj1/plan</p>", "")}</div>`],
+    ["has a formatted status", `${RICH}${block("<b>done</b>")}</div>`],
+    ["is there twice", `${RICH}${block()}${block()}</div>`],
+    ["is there a second time with a formatted mark", `${RICH}${block()}${block().replaceAll("cinatra-", "<b>cinatra</b>-")}</div>`],
+    ["is only in the plain copy", null],
+  ])("a text and a status are refused when the status block %s, and a title and a date are not", async (_what, html) => {
+    const item = storedItem({ description_html: html, ...(html === null ? { description_stripped: "x" } : {}) });
+    for (const fields of [{ body: "Text" }, { body: "Do the build" }, { status: "todo" }]) {
+      const { sent, value } = await sentBy(item, fields);
+      expect(value.error).toEqual({
+        code: "conflict",
+        message: "the status block in the text of work item wi-9 is missing or not as this connector wrote it; nothing was changed",
+      });
+      expect(sent).toEqual([]);
+    }
+    expect((await sentBy(item, { title: "New", dueDate: "2026-07-20" })).value.updated).toBe(true);
+  });
+
+  it.each(["[cinatra-work:", "[cinatra-work-store]", "[/cinatra-work-store]", "[cinatra:"])("a text with the mark %s is refused with no write", async (mark) => {
+    const writes = statefulPlane([closed()]);
+    expect((await update({ naturalKey: KEY, body: `a ${mark} b` })).value.error).toEqual({
+      code: "validation",
+      message: `body may not contain the connector-reserved token "${mark}"`,
+    });
+    expect(writes).toEqual([]);
+  });
+
+  it.each(["backlog", "in_progress", "blocked", "done", "cancelled"])("the status %s is refused with no Plane call", async (status) => {
+    statefulPlane([closed()]);
+    expect((await update({ naturalKey: KEY, dueDate: "2026-07-20", status })).value.error.code).toBe("validation");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // Breaks if what a person saved between the first read and the write is lost.
+  it.each([
+    ["the text", { description_html: `<div><p>Mine</p>${block()}</div>` }],
+    ["the form of the text", { description_html: `<div><p>Do the build</p><p></p>${block()}</div>` }],
+    ["a plain copy", { description_stripped: "Mine" }],
+    ["the title", { name: "Mine [cinatra-work:proj1/build]" }],
+    ["a date", { start_date: "2026-07-11" }],
+  ])("a new text or status is refused when %s was changed after the first read", async (_what, edit) => {
+    for (const fields of [{ body: "Text" }, { status: "todo" }]) {
+      const writes = statefulPlane([closed()], { edit });
+      await expect(direct(fields)).rejects.toMatchObject({
+        code: "conflict",
+        message: "the text, the title or a date of work item wi-9 was changed meanwhile; nothing was changed",
+      });
+      expect(writes).toEqual([]);
+    }
+  });
+
+  describe("when Plane returns a plain copy of the text", () => {
+    const plain = (text: string, status: string, gap: string) =>
+      [text, "[cinatra-work-store]", `status: ${status}`, "deps: proj1/plan", "[/cinatra-work-store]"].join(gap);
+
+    it.each(["description_stripped", "description"].flatMap((name) => ["\n", " "].map((gap) => [name, gap])))(
+      "%s with the lines joined by %j is made anew by Plane and confirmed",
+      async (name, gap) => {
+        const writes = statefulPlane([closed({ [name]: plain("Do the build", "done", gap) })], {
+          stores: () => ({ [name]: plain("Text", "todo", gap) }),
+        });
+        expect((await update({ naturalKey: KEY, body: "Do the build" })).value.updated).toBe(false);
+        const { value } = await update({ naturalKey: KEY, body: "Text", status: "todo" });
+        expect(value).toMatchObject({ updated: true, item: { body: "Text", status: "todo", dependsOn: ["proj1/plan"] } });
+        expect(writes).toHaveLength(1);
+      },
+    );
+
+    it("one with another text is refused with no write", async () => {
+      for (const fields of [{ body: "Text" }, { body: "Mine" }, { body: "Do the build" }, { status: "todo" }]) {
+        const { sent, value } = await sentBy(closed({ description_stripped: plain("Mine", "done", "\n") }), fields);
+        expect(value.error).toEqual({
+          code: "conflict",
+          message: "a plain copy of the text of work item wi-9 holds another text than the item; nothing was changed",
+        });
+        expect(sent).toEqual([]);
+      }
+    });
+
+    it("one whose status cannot be read is refused with no write", async () => {
+      const copy = plain("Do the build", "done", "");
+      for (const fields of [{ body: "Text" }, { status: "todo" }]) {
+        const { sent, value } = await sentBy(closed({ description_stripped: copy }), fields);
+        expect(value.error).toEqual({
+          code: "conflict",
+          message: "the status of work item wi-9 is read as backlog, but its status block says done; nothing was changed",
+        });
+        expect(sent).toEqual([]);
+      }
+    });
+
+    it("one that still holds the old text after the write is write_verification", async () => {
+      statefulPlane([closed({ description_stripped: plain("Do the build", "done", "\n") })]);
+      await expect(direct({ body: "Text", status: "todo" })).rejects.toMatchObject({
+        code: "write_verification",
+        message: "Plane does not hold work item wi-9 as it should after the change: body, status",
+      });
+    });
+  });
+
+  // Breaks if a write is reported as done although Plane holds something else.
+  it.each<[string, (sent: string) => string | null, string]>([
+    ["leaves the text out", () => null, "body, status, dependsOn"],
+    ["keeps the old one", () => `${RICH}${block()}</div>`, "body, status"],
+    ["puts something else around it", (sent) => `<div><p>x</p>${sent}</div>`, "body"],
+    ["drops an empty line", (sent) => sent.replace("<p></p>", ""), "body"],
+    ["drops the dependencies", (sent) => sent.replace(" proj1/plan", ""), "body, dependsOn"],
+  ])("a Plane that %s is write_verification", async (_what, stores, lost) => {
+    statefulPlane([closed()], { stores: (item) => ({ description_html: stores(String(item.description_html)) }) });
+    await expect(direct({ body: "Text", status: "todo" })).rejects.toMatchObject({
+      code: "write_verification",
+      message: `Plane does not hold work item wi-9 as it should after the change: ${lost}`,
     });
   });
 });

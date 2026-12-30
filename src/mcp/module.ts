@@ -181,13 +181,14 @@ export function registerPlaneConnectorPrimitives(server: ExtensionMcpToolServer)
   // without a model calls it only on a card a person released. Which fields
   // change differs from call to call, so such a step gives the object as
   // `itemJson`, as the create step does. The handler's strict check refuses any
-  // other field, so status, assignees and comments cannot be set through it.
+  // other field and any status but `todo`, so it closes nothing, and dependencies,
+  // assignees and comments cannot be set through it.
   server.registerTool(
     "plane_work_item_update",
     {
       title: "plane_work_item_update",
       description:
-        "Changes the title, start and due date of a work item: the item with this `naturalKey` in the configured Plane project. Only the fields given are changed, out of `title`, `startDate` and `dueDate`. The description (text, status, dependencies), assignees and comments are not changed; text and dependencies are changed in Plane itself. A date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, a title without a letter or digit or with a mark this connector reserves, a new title for an item whose title holds words behind its key marker or another such mark, a day that does not exist, and a due date before the start date.",
+        "Changes the title, text, start and due date of a work item, or opens it again when it is closed: the item with this `naturalKey` in the configured Plane project. Only the fields given are changed, out of `title`, `body`, `status`, `startDate` and `dueDate`. A new `body` replaces the whole text of the item, also what a person wrote there; a text that is there already is not written again. `status` can only be `todo`, for an item that is done or cancelled. Dependencies, assignees and comments are not changed; dependencies are changed in Plane itself. A date cannot be removed. Give the fields, or the whole object as the JSON text `itemJson` (not both). Refused before any write: an unknown or ambiguous key, no field to change, a title without a letter or digit, a title or text with a mark this connector reserves, a `body` or `status` for an item whose status block no longer has the form this connector writes or whose plain copy of the text differs, `status` for an item in the backlog, in progress or blocked, a new title for an item whose title holds words behind its key marker or another such mark, a day that does not exist, and a due date before the start date.",
       annotations: {
         title: "Update a Plane work item",
         readOnlyHint: false,
