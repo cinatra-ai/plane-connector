@@ -1943,6 +1943,8 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["is there a second time with its brackets as names", html("done") + block("blocked").replaceAll("[", "&lsqb;").replaceAll("]", "&rbrack;")],
     ["is there a second time with its brackets as numbers without an end", html("done") + block("blocked").replaceAll("[", "&#91").replaceAll("]", "&#93")],
     ["is there a second time with other signs as entities", html("done") + block("blocked").replaceAll("cinatra-", "&#99;inatra&#45;").replaceAll("[/", "[&sol;")],
+    ["is there a second time in entities behind a < that begins no tag", `<p>1 < 2 &#91;cinatra-work-store&#93;</p>${html("done")}`],
+    ["is there a second time in entities behind a > in a title", `<p><a title="a>b">x</a> &#91;cinatra-work-store&#93;</p>${html("done")}`],
     ["has a formatted closing mark", html("done").replace("[/cinatra-", "[/<b>cinatra</b>-")],
     ["is there while a tag names a mark", html("done").replace("twice", '<a title="[cinatra-work-store]">twice</a>')],
     ["stands in a comment", `<p>A word</p><!--${block("done")}-->`],
@@ -1952,7 +1954,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     const over = { description_html: stored, ...(stored === null ? { description: copyOf(html("done")) } : {}) };
     for (const fields of [{ status: "todo" }, { status: "todo", title: "New" }]) {
       expect(await run(storedItem(over), fields)).toEqual(
-        conflict("the status block in the text of work item wi-9 is missing or not as this connector wrote it"),
+        conflict("the text of work item wi-9 holds an HTML comment, or not exactly one status block as this connector writes it"),
       );
     }
     const { sent, answer } = await run(storedItem(over), { title: "New", dueDate: "2026-07-20" });
@@ -1992,6 +1994,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
   it.each<[string, (sent: string) => string | null, string]>([
     ["leaves the text out", () => null, "status, body"],
     ["keeps the old one", () => html("done"), "status, body"],
+    ["takes the frame away", (sent) => sent.slice("<div>".length, -"</div>".length), "body"],
     ["puts two frames around it", (sent) => `<div><div>${sent}</div></div>`, "body"],
     ["puts something else around it", (sent) => `<div><p>x</p>${sent}</div>`, "body"],
     ["drops an empty line", (sent) => sent.replace("<p></p>", ""), "body"],
@@ -2081,13 +2084,13 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     return answer;
   };
 
-  // Plane cleans a text before it stores it, and spells the entities in its own way: only
-  // `&`, `<`, `>` and the no-break space are entities then.
+  // Plane cleans a text before it stores it, and can spell the entities in another way.
   it.each([
     ["Tom&#39;s", "Tom's"],
     ["Tom&#x27;s and Tom&#X27;s", "Tom's and Tom's"],
     ["&quot;Go&quot; &apos;on&apos;", "\"Go\" 'on'"],
-    ["1 &#60; 2 &AMP;&#38; 3 &gt; 2", "1 &lt; 2 &amp;&amp; 3 &gt; 2"],
+    ["1 &#60; 2 &AMP;&#38; 3 &#62; 2", "1 &lt; 2 &amp;&amp; 3 &gt; 2"],
+    ["&LT;&GT;&QUOT; &lsqb;x&rsqb;", "&#60;&#62;\" [x]"],
     ["&eacute;&Eacute;&uuml;&szlig;&yuml;&iexcl;", "\u00e9\u00c9\u00fc\u00df\u00ff\u00a1"],
     ["a&ndash;b&mdash;c&hellip; &euro;5 &lsquo;x&rsquo; &ldquo;y&rdquo;", "a\u2013b\u2014c\u2026 \u20ac5 \u2018x\u2019 \u201cy\u201d"],
     ["&#128640; &#8217;", "\u{1f680} \u2019"],
@@ -2108,6 +2111,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["a text becomes a tag", "&lt;b&gt;x&lt;/b&gt;", "<b>x</b>"],
     ["an entity is decoded twice", "a&amp;lt;b", "a&lt;b"],
     ["an unknown name becomes another one", "&nosuch;", "&other;"],
+    ["a name in other letters is taken for the known one", "a&NBSP;b", "a&nbsp;b"],
     ["an unknown name is spelled out", "&ccaron;", "&amp;ccaron;"],
     ["a name without its end is spelled out", "&copy 2026", "&amp;copy 2026"],
     ["a title gets another word", '<a title="Tom&#39;s">x</a>', '<a title="Toms">x</a>'],

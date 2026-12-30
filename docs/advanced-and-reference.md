@@ -70,8 +70,8 @@ project; an unknown input field is refused:
   item in the backlog, in progress or blocked is refused. It is refused too when
   the status block does not stand once in the text, from its opening to its closing
   mark and with its status in a paragraph of its own, when the text holds an HTML
-  comment, and when Plane returns the text a second time as a plain copy, as an
-  older Plane can. Only the word of the status is changed in the text.
+  comment, and when Plane returns the text a second time as a plain copy, as
+  some Plane builds do. Only the word of the status is changed in the text.
   A call whose values are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.

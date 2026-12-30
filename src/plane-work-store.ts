@@ -199,7 +199,19 @@ type PlaneWorkItem = {
 // Deterministic + total.
 function stripHtmlToText(html: string | null | undefined): string {
   if (!html) return "";
-  return linesWithoutTags(html)
+  // Block-level tags -> a newline (so paragraph structure survives the strip).
+  let text = html.replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?\s*>/gi, "\n");
+  // Remove every remaining tag, repeating to a FIXPOINT. A single pass can be
+  // defeated by a nested/overlapping fragment (e.g. "<a<b>>") that re-forms a
+  // "<...>" after one removal; looping until the string stops changing removes
+  // them completely. (This is the standard remediation for incomplete
+  // multi-character sanitization; here the result is only parsed for the
+  // connector's plain-text metadata tokens and is never re-emitted as HTML.)
+  for (let prev = ""; prev !== text; ) {
+    prev = text;
+    text = text.replace(/<[^>]+>/g, "");
+  }
+  return text
     .replace(/&nbsp;/gi, " ")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
@@ -213,22 +225,6 @@ function stripHtmlToText(html: string | null | undefined): string {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-}
-/** The text between the tags, one line for each paragraph, its entities as they stand. */
-function linesWithoutTags(html: string): string {
-  // Block-level tags -> a newline (so paragraph structure survives the strip).
-  let text = html.replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?\s*>/gi, "\n");
-  // Remove every remaining tag, repeating to a FIXPOINT. A single pass can be
-  // defeated by a nested/overlapping fragment (e.g. "<a<b>>") that re-forms a
-  // "<...>" after one removal; looping until the string stops changing removes
-  // them completely. (This is the standard remediation for incomplete
-  // multi-character sanitization; here the result is only parsed for the
-  // connector's plain-text metadata tokens and is never re-emitted as HTML.)
-  for (let prev = ""; prev !== text; ) {
-    prev = text;
-    text = text.replace(/<[^>]+>/g, "");
-  }
-  return text;
 }
 /** Recover the connector's plain-text description. Prefer a NON-EMPTY
  *  provider-plain field (some Plane builds still emit `description_stripped` /
@@ -870,14 +866,17 @@ function hasPlainCopy(raw: PlaneWorkItem): boolean {
   return [raw.description_stripped, raw.description].some((copy: unknown) => typeof copy === "string" && copy.trim() !== "");
 }
 
+/** An HTML as its text and its tags in turn, the text first and each entity in it as its
+ *  character. A ">" in the quotes of an attribute does not end a tag, and a "<" that
+ *  begins none is text. */
+function textAndTags(html: string): string[] {
+  return html.split(/(<(?:"[^"]*"|'[^']*'|[^'"<>])*>)/).map((part, i) => (i % 2 === 1 ? part : decodedText(part)));
+}
+
 /** Whether two HTMLs have the same tags to the letter and the same characters between
- *  them. Plane spells the entities of a text that it stores in its own way. A ">" in
- *  the quotes of an attribute does not end a tag. */
+ *  them. Plane spells the entities of a text that it stores in its own way. */
 function sameHtml(one: string, other: string): boolean {
-  const [a, b] = [one, other].map((html) =>
-    JSON.stringify(html.split(/(<(?:"[^"]*"|'[^']*'|[^'"<>])*>)/).map((part, i) => (i % 2 === 1 ? part : decodedText(part)))),
-  );
-  return a === b;
+  return JSON.stringify(textAndTags(one)) === JSON.stringify(textAndTags(other));
 }
 
 /** The status in the stored HTML with the two paragraphs that hold it, or null when the
@@ -889,7 +888,8 @@ function storedStatus(raw: PlaneWorkItem): { lines: string; status: string } | n
   const html = raw.description_html ?? "";
   const [lines, status] = STATUS_LINES.exec(html) ?? [];
   // Asked of the shown text too: formatting or an entity inside a mark hides it in the HTML.
-  const oneBlock = [html, decodedText(linesWithoutTags(html))].every(
+  const shown = textAndTags(html).filter((_, i) => i % 2 === 0).join("");
+  const oneBlock = [html, shown].every(
     (held) => held.match(/\[\/?cinatra-work-store\]/g)?.join("") === META_OPEN + META_CLOSE,
   );
   return oneBlock && !html.includes("<!--") && lines !== undefined && status !== undefined ? { lines, status } : null;
@@ -903,7 +903,7 @@ function openedDescription(raw: PlaneWorkItem): string | null {
   const refused = (why: string) => new PlaneWorkStoreError("conflict", `${why}; nothing was changed`);
   const found = storedStatus(raw);
   if (found === null) {
-    throw refused(`the status block in the text of work item ${raw.id} is missing or not as this connector wrote it`);
+    throw refused(`the text of work item ${raw.id} holds an HTML comment, or not exactly one status block as this connector writes it`);
   }
   if (hasPlainCopy(raw)) {
     throw refused(`Plane returns a plain copy of the text of work item ${raw.id}, and this connector does not compare the two`);
