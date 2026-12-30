@@ -73,9 +73,9 @@ project; an unknown input field is refused:
   a mark this connector reserves. `status` can only be `todo`, which opens a done
   or cancelled item again; an item in the backlog, in progress or blocked is
   refused. Both are refused when the status block in the text no longer has the
-  form this connector writes, when its status or dependencies are read in another
-  way, or when a plain copy that Plane returns holds another text. A `body` is
-  also refused when such a copy has other line breaks than the text.
+  form this connector writes, or when a plain copy that Plane returns says
+  anything else than the item: another text or line break, another status or one
+  that cannot be read, or other dependencies.
   A call whose values are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
@@ -94,7 +94,8 @@ carries both, so the connector compares a single given date with the stored one.
 Before a new title or text the connector reads the item once more and refuses the
 change when its title or a date is another one by then; before a new text or
 status also when the text is another one. After it, the text is read back and
-compared letter by letter, but for the one frame Plane puts around paragraphs. Plane has no conditional write,
+compared letter by letter, but for the one frame Plane puts around paragraphs. Each plain
+copy is asked the same again. Plane has no conditional write,
 so an edit saved after that read is not noticed.
 
 Every tool declares the five markings of the MCP standard: a title and whether

@@ -1990,7 +1990,8 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
       });
       expect(sent).toEqual([]);
     }
-    expect((await sentBy(item, { title: "New", dueDate: "2026-07-20" })).value.updated).toBe(true);
+    const { value } = await sentBy(item, { title: "New", dueDate: "2026-07-20" });
+    expect(value).toMatchObject({ updated: true, item: { title: "New", dueDate: "2026-07-20" } });
   });
 
   it.each(["[cinatra-work:", "[cinatra-work-store]", "[/cinatra-work-store]", "[cinatra:"])("a text with the mark %s is refused with no write", async (mark) => {
@@ -2040,43 +2041,87 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
       },
     );
 
-    it("one with another text is refused with no write", async () => {
-      for (const fields of [{ body: "Text" }, { body: "Mine" }, { body: "Do the build" }, { status: "todo" }]) {
-        const { sent, value } = await sentBy(closed({ description_stripped: plain("Mine", "done", "\n") }), fields);
-        expect(value.error).toEqual({
-          code: "conflict",
-          message: "a plain copy of the text of work item wi-9 holds another text than the item; nothing was changed",
-        });
-        expect(sent).toEqual([]);
+    // The table: a copy, what is wrong with it, and what becomes of the call before the
+    // write and at the read behind it. An empty copy is no copy; every other one counts,
+    // also the one that the tools do not read.
+    const COPIES = ["description_html", "description_stripped", "description"] as const;
+    const FAULTS = ["missing", "joined", "old", "without a readable status", "blank"] as const;
+    const CALLS = [
+      { fields: { body: "c\nd" }, before: ["a\nb", "backlog"], after: ["c\nd", "backlog"], old: ["x\ny", "backlog"] },
+      { fields: { status: "todo" }, before: ["a\nb", "done"], after: ["a\nb", "todo"], old: ["a\nb", "cancelled"] },
+    ] as const;
+    const html = ([text, status]: readonly [string, string]) => `<div>${text.split("\n").map((line) => `<p>${line}</p>`).join("")}<p></p>${block(status)}</div>`;
+    const right = (state: readonly [string, string]): Record<string, unknown> => ({
+      description_html: html(state),
+      description_stripped: plain(state[0], state[1], "\n"),
+      description: plain(state[0], state[1], "\n"),
+    });
+    const faulty = (name: (typeof COPIES)[number], fault: (typeof FAULTS)[number], state: readonly [string, string], old: readonly [string, string]) => {
+      const good = String(right(state)[name]);
+      const made = {
+        missing: null,
+        joined: name === "description_html" ? `<div><p>${plain(state[0].replace("\n", " "), state[1], " ")}</p></div>` : plain(state[0].replace("\n", " "), state[1], " "),
+        old: right(old)[name],
+        "without a readable status": good.replace(`status: ${state[1]}`, "status: unknown"),
+        blank: " \n\u00a0",
+      }[fault];
+      return { ...right(state), [name]: made };
+    };
+    const TABLE = COPIES.flatMap((name) =>
+      FAULTS.flatMap((fault) =>
+        CALLS.map((call) => ({ name, fault, call, fields: call.fields, taken: name !== "description_html" && (fault === "missing" || fault === "blank") })),
+      ),
+    );
+
+    it.each(TABLE)("before the write of $fields: $name $fault, taken: $taken", async ({ name, fault, call, taken }) => {
+      const writes = statefulPlane([storedItem(faulty(name, fault, call.before, call.old))], { stores: () => right(call.after) });
+      const answer = direct(call.fields);
+      if (taken) {
+        expect(await answer).toMatchObject({ updated: true, item: { body: call.after[0], status: call.after[1] } });
+        expect(writes).toHaveLength(1);
+      } else {
+        await expect(answer).rejects.toMatchObject({ code: "conflict", message: expect.stringMatching(/^(the status block in|a plain copy of) the text of work item wi-9 .*; nothing was changed$/) });
+        expect(writes).toEqual([]);
       }
     });
 
-    it("one whose status cannot be read is refused with no write", async () => {
-      const copy = plain("Do the build", "done", "");
-      for (const fields of [{ body: "Text" }, { body: "Do the build", title: "New" }, { status: "todo" }]) {
-        const { sent, value } = await sentBy(closed({ description_stripped: copy }), fields);
-        expect(value.error).toEqual({
-          code: "conflict",
-          message: "the status of work item wi-9 is read as backlog, but its status block says done; nothing was changed",
-        });
-        expect(sent).toEqual([]);
+    it.each(TABLE)("read back after the write of $fields: $name $fault, taken: $taken", async ({ name, fault, call, taken }) => {
+      const writes = statefulPlane([storedItem(right(call.before))], {
+        stores: (item) => ({ ...faulty(name, fault, call.after, call.before), ...(name === "description_html" ? {} : { description_html: item.description_html }) }),
+      });
+      const answer = direct(call.fields);
+      if (taken) expect(await answer).toMatchObject({ updated: true, item: { body: call.after[0], status: call.after[1] } });
+      else await expect(answer).rejects.toMatchObject({ code: "write_verification", message: expect.stringMatching(/as it should after the change: body/) });
+      expect(writes).toHaveLength(1);
+    });
+
+    // Breaks if the read behind the write takes less for a change than the look before it.
+    it.each([["a b", "a  b"], ["a b", "ab"], ["a b", "a\nb"], ["a\nb", "a\n\nb"]])("a copy that still says %j is no confirmation of %j", async (was, body) => {
+      for (const name of ["description_stripped", "description"]) {
+        const item = storedItem({ description_html: html([was, "done"]), [name]: plain(was, "done", "\n") });
+        const writes = statefulPlane([item]);
+        await expect(direct({ body })).rejects.toMatchObject({ code: "write_verification" });
+        expect(writes).toHaveLength(1);
       }
     });
 
-    // Two readings of one text: neither is taken for the right one.
-    it("one that joins the lines of the text is refused for a text, and a closed item is still opened", async () => {
-      const item = closed({ description_html: `<div><p>a</p><p>b</p>${block()}</div>`, description_stripped: plain("a b", "done", " ") });
-      for (const body of ["a b", "a\nb", "Text"]) {
-        const { sent, value } = await sentBy(item, { body });
-        expect(value.error).toEqual({
-          code: "conflict",
-          message: "a plain copy of the text of work item wi-9 holds another text than the item; nothing was changed",
-        });
-        expect(sent).toEqual([]);
-      }
-      const writes = statefulPlane([item], { stores: () => ({ description_stripped: plain("a b", "todo", " ") }) });
-      expect((await update({ naturalKey: KEY, status: "todo" })).value).toMatchObject({ updated: true, item: { status: "todo" } });
-      expect(writes.map((w) => w.body)).toEqual([{ description_html: `<div><p>a</p><p>b</p>${block("todo")}</div>` }]);
+    it.each(["description_stripped", "description"])("other dependencies in %s are refused before the write and no confirmation behind it", async (name) => {
+      const other = (state: readonly [string, string]) => plain(state[0], state[1], "\n").replace("proj1/plan", "proj1/other");
+      const { before, after, fields } = CALLS[0];
+      const refused = statefulPlane([storedItem({ ...right(before), [name]: other(before) })]);
+      await expect(direct(fields)).rejects.toMatchObject({ code: "conflict" });
+      expect(refused).toEqual([]);
+      const writes = statefulPlane([storedItem(right(before))], { stores: (item) => ({ ...right(after), description_html: item.description_html, [name]: other(after) }) });
+      await expect(direct(fields)).rejects.toMatchObject({ code: "write_verification" });
+      expect(writes).toHaveLength(1);
+    });
+
+    it("the refusal names the plain copy", async () => {
+      const { value } = await sentBy(closed({ description: plain("Mine", "done", "\n") }), { body: "Do the build", title: "New" });
+      expect(value.error).toEqual({
+        code: "conflict",
+        message: "a plain copy of the text of work item wi-9 does not say the same as the item; nothing was changed",
+      });
     });
 
     it("one that still holds the old text after the write is write_verification", async () => {

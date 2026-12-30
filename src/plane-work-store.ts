@@ -813,16 +813,6 @@ const STORED_BLOCK = new RegExp(
 
 const PLAIN_COPIES = ["description_stripped", "description"] as const;
 
-/** Whether each plain copy of the text that Plane returns filled holds the text of
- *  this HTML. White space does not count: a copy can keep line breaks in another way. */
-function plainCopiesHold(raw: PlaneWorkItem, html: string): boolean {
-  const bare = (text: string) => text.replace(/\s+/g, "");
-  return PLAIN_COPIES.every((name) => {
-    const copy: unknown = raw[name];
-    return typeof copy !== "string" || !copy.trim() || bare(copy) === bare(stripHtmlToText(html));
-  });
-}
-
 /** A text as it is compared: a no-break space is a space, and spaces at line ends
  *  and more than one empty line do not count, as the tools do not show them. */
 function comparableText(text: string): string {
@@ -830,39 +820,47 @@ function comparableText(text: string): string {
   return lines.map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/** What a stored text says: its body as it is compared, its status (null when it
+ *  cannot be read, never a default) and its dependencies. */
+function readingOf(text: string): string {
+  const block = extractMetaBlockText(text) ?? "";
+  return JSON.stringify([comparableText(stripMetaBlock(text)), parseMetaStatus(block), parseMetaDeps(block)]);
+}
+
+/** Whether every plain copy of the text that Plane returns filled says the same as
+ *  this HTML. Asked before a write and again of what is read back. */
+function plainCopiesHold(raw: PlaneWorkItem, html: string): boolean {
+  return PLAIN_COPIES.every((name) => {
+    const copy: unknown = raw[name];
+    return typeof copy !== "string" || !copy.trim() || readingOf(copy) === readingOf(stripHtmlToText(html));
+  });
+}
+
 /** The new `description_html` for a new body or the status `todo`, or null when
  *  both are there already. The metadata block is taken over to the letter, but for
  *  the word of the status. Nothing is guessed. Refused, before any write: a block
- *  that does not stand there once and in its own paragraphs or whose status or
- *  dependencies the tools read in another way, a plain copy with another text, and
- *  `todo` for an item that is not closed. */
-function nextDescription(raw: PlaneWorkItem, current: PmWorkItemLocal, fields: PmWorkItemFieldsLocal): string | null {
+ *  that does not stand there once and in its own paragraphs or whose dependencies
+ *  the tools read in another way, a plain copy that says something else, and `todo`
+ *  for an item that is not closed. */
+function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): string | null {
   const refused = (why: string) => new PlaneWorkStoreError("conflict", `${why}; nothing was changed`);
-  const otherCopy = () => refused(`a plain copy of the text of work item ${raw.id} holds another text than the item`);
   const html = raw.description_html ?? "";
   const text = stripHtmlToText(html);
   const [block, status, deps = ""] = STORED_BLOCK.exec(html) ?? [];
   // Asked of the text too: formatting inside a mark hides it in the HTML.
   const standsOnce = [META_OPEN, META_CLOSE].every((mark) => [html, text].every((held) => held.split(mark).length === 2));
   // The keys obey the rule of the tools and are all of them read back.
-  const keys = current.dependsOn ?? [];
-  const holdsKeys = keys.every(keyFitsMetaBlock) && keys.join("|") === stripHtmlToText(deps);
-  if (block !== undefined && standsOnce && !plainCopiesHold(raw, html)) throw otherCopy();
-  if (block === undefined || !standsOnce || !holdsKeys) {
+  const keys = parseMetaDeps(extractMetaBlockText(text) ?? "");
+  if (block === undefined || !standsOnce || !keys.every(keyFitsMetaBlock) || keys.join("|") !== stripHtmlToText(deps)) {
     throw refused(`the status block in the text of work item ${raw.id} is missing or not as this connector wrote it`);
   }
-  if (current.status !== status) {
-    throw refused(`the status of work item ${raw.id} is read as ${current.status}, but its status block says ${status}`);
+  if (!plainCopiesHold(raw, html)) {
+    throw refused(`a plain copy of the text of work item ${raw.id} does not say the same as the item`);
   }
   const { body } = fields;
-  let isNewBody = false;
-  if (body !== undefined) {
-    // Compared as the text the tools show, so bold words, links and other formatting
-    // of a text that is there already stay.
-    const shown = comparableText(current.body ?? "");
-    if (shown !== comparableText(stripMetaBlock(text))) throw otherCopy();
-    isNewBody = comparableText(body) !== shown;
-  }
+  // Compared as the text the tools show, so bold words, links and other formatting
+  // of a text that is there already stay.
+  const isNewBody = body !== undefined && comparableText(body) !== comparableText(stripMetaBlock(text));
   const opens = fields.status !== undefined && status !== fields.status;
   if (opens && status !== "done" && status !== "cancelled") {
     throw refused(`work item ${raw.id} is not closed (its status is ${status}); status todo only opens a closed item again`);
@@ -917,7 +915,7 @@ function fieldsPatch(
     body.name = composeTitle(fields.title, current.naturalKey);
   }
   if (fields.body !== undefined || fields.status !== undefined) {
-    const next = nextDescription(raw, current, fields);
+    const next = nextDescription(raw, fields);
     if (next !== null) body.description_html = next;
   }
   return body;
