@@ -91,6 +91,11 @@ project; an unknown input field is refused:
 Update, comment and close address only the item whose key is exactly the given
 key; an unknown or ambiguous key is refused before any write.
 
+Update and close read the item again directly before the write. When its key, version
+or stored content changed since the first read, the call is refused as `conflict` and nothing is written;
+the same call can be made again. Plane has no conditional write, so a change in
+the moment between that second read and the write is not noticed.
+
 One limit of an update: Plane compares start and due date only when one request
 carries both, so the connector compares a single given date with the stored one.
 

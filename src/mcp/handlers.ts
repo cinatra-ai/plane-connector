@@ -514,8 +514,8 @@ export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToo
 }
 
 /** Close the item with this natural key as done (the default) or cancelled
- *  (cinatra#6303). The expected version comes from the item's detail read,
- *  the representation the store compares against. Only the status changes. */
+ *  (cinatra#6303). Only the status changes. The store reads the item twice and
+ *  refuses the write when it changed in between. */
 export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseToolInput(WorkItemCloseSchema, raw);
   if ("refused" in parsed) return parsed.refused;
@@ -525,15 +525,12 @@ export async function planeWorkItemCloseHandler(raw: unknown): Promise<PlaneTool
       oneAtATimePerKey(keySlot(config, input.naturalKey), async () => {
         const found = await exactItemForKey(input.naturalKey);
         if ("refused" in found) return found.refused;
-        const current = await itemForWrite(found.item.id, input.naturalKey);
-        if ("refused" in current) return current.refused;
         // Only the status changes: no title, dates, assignees or rich text
         // are sent (closeWorkItemStateOnly).
         const item = await planeWorkStore.closeWorkItemStateOnly({
-          id: current.item.id,
+          id: found.item.id,
           naturalKey: input.naturalKey,
           status: input.status ?? "done",
-          expectedVersion: current.item.version,
         });
         return toolOk({ item });
       }),

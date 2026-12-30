@@ -154,7 +154,6 @@ interface PlaneWorkStoreImpl {
     id: string;
     naturalKey: string;
     status: "done" | "cancelled";
-    expectedVersion?: string;
   }): Promise<PmWorkItemLocal>;
   addComment(input: { id: string; body: string }): Promise<PmWorkItemCommentLocal>;
   listComments(input: { id: string }): Promise<PmWorkItemCommentLocal[]>;
@@ -446,6 +445,10 @@ function contentHash(item: PmWorkItemLocal): string {
     t: item.title,
     b: item.body ?? null,
   });
+  return hashOf(canonical);
+}
+
+function hashOf(canonical: string): string {
   let h = 5381;
   for (let i = 0; i < canonical.length; i++) h = ((h << 5) + h + canonical.charCodeAt(i)) | 0;
   return `h${(h >>> 0).toString(36)}`;
@@ -637,18 +640,15 @@ async function findRawByExactKey(naturalKey: string): Promise<PlaneWorkItem | nu
   return matches.reduce((min, w) => (w.id < min.id ? w : min));
 }
 
-/** The status stored in the metadata block of an item a search found. A search
- *  result may leave the description out, so the item itself is read when the
- *  result shows no status. An item whose status still cannot be read is refused
- *  (conflict) before any write: a default would overwrite the stored status. */
-async function readStoredStatus(found: PlaneWorkItem): Promise<PmWorkItemStatusLocal> {
-  const statusOf = (raw: PlaneWorkItem | null): PmWorkItemStatusLocal | null =>
-    raw ? parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "") : null;
-  const status = statusOf(found) ?? statusOf(await getRawById(found.id));
+/** The status stored in the metadata block of an item. One whose status cannot be
+ *  read is refused (conflict) before any write: a default would overwrite the
+ *  stored status. */
+function readStoredStatus(raw: PlaneWorkItem): PmWorkItemStatusLocal {
+  const status = parseMetaStatus(extractMetaBlockText(readDescription(raw)) ?? "");
   if (status === null) {
     throw new PlaneWorkStoreError(
       "conflict",
-      `work item ${found.id} has no metadata block with a status that can be read; it is not written over`,
+      `work item ${raw.id} has no metadata block with a status that can be read; it is not written over`,
     );
   }
   return status;
@@ -759,17 +759,70 @@ async function readBackAndAssert(id: string, desired: PmWorkItemDraftLocal): Pro
   return landed;
 }
 
-/** PATCH a work item to the FULL desired draft, then read-back + assert. */
-async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<PmWorkItemLocal> {
+async function getExistingById(id: string): Promise<PlaneWorkItem> {
+  const raw = await getRawById(id);
+  if (!raw) {
+    throw new PlaneWorkStoreError("not_found", `work item ${id} does not exist`);
+  }
+  return raw;
+}
+
+function keyIsLost(id: string, naturalKey: string): PlaneWorkStoreError {
+  return new PlaneWorkStoreError(
+    "conflict",
+    `work item ${id} no longer carries the natural key "${naturalKey}"; nothing was changed`,
+  );
+}
+
+function assertNaturalKey(item: PmWorkItemLocal, naturalKey: string): void {
+  if (item.naturalKey !== naturalKey) throw keyIsLost(item.id, naturalKey);
+}
+
+function versionConflict(id: string, expected: string, live: string): PlaneWorkStoreError {
+  return new PlaneWorkStoreError("conflict", `version conflict for work item ${id}: expected "${expected}", live "${live}"`);
+}
+
+function assertVersion(item: PmWorkItemLocal, expected: string): void {
+  if (item.version !== expected) throw versionConflict(item.id, expected, item.version);
+}
+
+/** All that is stored in an item and that a write can take away, to the letter. */
+function storedState(raw: PlaneWorkItem): string {
+  return JSON.stringify([
+    raw.name ?? null,
+    storedText(raw, "description_html"),
+    ...PLAIN_COPIES.map((name) => storedText(raw, name)),
+    raw.start_date ?? null,
+    raw.target_date ?? null,
+    [...(raw.assignees ?? [])].sort(),
+  ]);
+}
+
+/** The ONE way an existing item is written. `body` was made from what was `read`
+ *  of the item, so the item is read again directly before the write, and the write
+ *  is refused when its key, its version or what is stored is another one: a person
+ *  saved an edit in between, and the write would take it away. What is stored is
+ *  compared too, because a version can stay the same: the time stamp when Plane
+ *  does not renew it, the hash when only the form of the text changed. NON-ATOMIC: Plane has no conditional
+ *  write, so a change between this read and the PATCH is not noticed. */
+async function patchUnchanged(read: PlaneWorkItem, body: Record<string, unknown>): Promise<void> {
+  const before = toWorkItem(read);
+  const live = await getExistingById(read.id);
+  const now = toWorkItem(live);
+  assertNaturalKey(now, before.naturalKey);
+  assertVersion(now, before.version);
+  const [was, is] = [storedState(read), storedState(live)];
+  if (is !== was) throw versionConflict(read.id, hashOf(was), hashOf(is));
+  await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(read.id)}/`, body);
+}
+
+/** PATCH the item that was `read` to the FULL desired draft, then read-back + assert. */
+async function patchToDraft(read: PlaneWorkItem, desired: PmWorkItemDraftLocal): Promise<PmWorkItemLocal> {
   assertNoReservedTokens(desired);
   const calStart = toCalendarDate(desired.startDate ?? null);
   const calDue = toCalendarDate(desired.dueDate ?? null);
-  await rest<PlaneWorkItem>(
-    "PATCH",
-    `/work-items/${encodeURIComponent(id)}/`,
-    workItemWriteBody(desired, calStart, calDue, { clearNulls: true }),
-  );
-  return readBackAndAssert(id, desired);
+  await patchUnchanged(read, workItemWriteBody(desired, calStart, calDue, { clearNulls: true }));
+  return readBackAndAssert(read.id, desired);
 }
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
@@ -1006,11 +1059,14 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       // and dependencies follow the draft. The status is written back because it
       // shares the metadata block with the dependencies, and the read-back
       // compares with this written value; the assignees are not sent at all.
-      return patchToDraft(existing.id, {
+      const read = await getExistingById(existing.id);
+      // The search found the marker; the item itself must still carry it.
+      if (!(read.name ?? "").includes(markerFor(draft.naturalKey))) throw keyIsLost(read.id, draft.naturalKey);
+      return patchToDraft(read, {
         naturalKey: draft.naturalKey,
         title: draft.title,
         body: draft.body,
-        status: await readStoredStatus(existing),
+        status: readStoredStatus(read),
         startDate: draft.startDate,
         dueDate: draft.dueDate,
         dependsOn: draft.dependsOn,
@@ -1087,22 +1143,14 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
   },
 
   async updateWorkItem(input): Promise<PmWorkItemLocal> {
-    const current = await getRawById(input.id);
-    if (!current) {
-      throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
-    }
+    const current = await getExistingById(input.id);
     const currentItem = toWorkItem(current);
     // Best-effort optimistic concurrency: a stale expectedVersion means a
-    // concurrent write landed first — refuse (NON-ATOMIC; a TOCTOU window remains
-    // before the PATCH, so W2's lease/ledger is the real lock).
-    if (input.expectedVersion !== undefined && input.expectedVersion !== currentItem.version) {
-      throw new PlaneWorkStoreError(
-        "conflict",
-        `version conflict for work item ${input.id}: expected "${input.expectedVersion}", live "${currentItem.version}"`,
-      );
-    }
+    // concurrent write landed first — refuse. The write compares once more (see
+    // patchUnchanged); W2's lease/ledger is the real lock.
+    if (input.expectedVersion !== undefined) assertVersion(currentItem, input.expectedVersion);
     const desired = applyPatch(currentItem, input.patch);
-    return patchToDraft(input.id, desired);
+    return patchToDraft(current, desired);
   },
 
   async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
@@ -1111,22 +1159,14 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // differs, so a repeated call writes nothing.
     const { fields } = input;
     assertNoReservedTokens(fields, findItemMark);
-    const raw = await getRawById(input.id);
-    if (!raw) {
-      throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
-    }
+    const raw = await getExistingById(input.id);
     const current = toWorkItem(raw);
     // The key was matched on the search result. The item read here is the one
     // that would be written, so it must carry that key too.
-    if (current.naturalKey !== input.naturalKey) {
-      throw new PlaneWorkStoreError(
-        "conflict",
-        `work item ${input.id} no longer carries the natural key "${input.naturalKey}"; nothing was changed`,
-      );
-    }
+    assertNaturalKey(current, input.naturalKey);
     const patch = fieldsPatch(raw, current, fields);
     if (Object.keys(patch).length === 0) return { item: current, updated: false };
-    await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, patch);
+    await patchUnchanged(raw, patch);
 
     const back = await getRawById(input.id);
     if (!back) {
@@ -1172,25 +1212,9 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // replaced. Title, dates, assignees and the rich text a person wrote are not
     // sent. An item whose stored HTML holds no such block is refused (conflict)
     // rather than rewritten from its plain-text form.
-    const raw = await getRawById(input.id);
-    if (!raw) {
-      throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
-    }
+    const raw = await getExistingById(input.id);
     const current = toWorkItem(raw);
-    // This is the last read before the write, so the requested key is compared
-    // here too: the version can be unchanged while the key is another one.
-    if (current.naturalKey !== input.naturalKey) {
-      throw new PlaneWorkStoreError(
-        "conflict",
-        `work item ${input.id} no longer carries the natural key "${input.naturalKey}"; nothing was changed`,
-      );
-    }
-    if (input.expectedVersion !== undefined && input.expectedVersion !== current.version) {
-      throw new PlaneWorkStoreError(
-        "conflict",
-        `version conflict for work item ${input.id}: expected "${input.expectedVersion}", live "${current.version}"`,
-      );
-    }
+    assertNaturalKey(current, input.naturalKey);
     const html = raw.description_html ?? "";
     const open = html.lastIndexOf(META_OPEN);
     const close = open === -1 ? -1 : html.indexOf(META_CLOSE, open);
@@ -1204,9 +1228,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     }
     const nextHtml =
       html.slice(0, open) + block.replace(statusInBlock, `status: ${input.status}`) + html.slice(close);
-    await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, {
-      description_html: nextHtml,
-    });
+    await patchUnchanged(raw, { description_html: nextHtml });
     const back = await getRawById(input.id);
     const landed = back ? toWorkItem(back) : null;
     if (!landed || landed.status !== input.status || landed.naturalKey !== current.naturalKey) {

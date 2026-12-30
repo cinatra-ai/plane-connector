@@ -23,6 +23,7 @@ import { ITEM_MARKS } from "../item-marks";
 import { planeConnector } from "../plane-connector";
 import { planeWorkStore, PlaneWorkStoreError } from "../plane-work-store";
 import {
+  planeWorkItemCloseHandler,
   planeWorkItemCreateHandler,
   planeWorkItemsListHandler,
   planeWorkItemUpdateHandler,
@@ -171,17 +172,19 @@ describe("planeWorkStore — create (find-or-create) + read-after-write", () => 
     const first = await planeWorkStore.createWorkItem({ item: { ...DRAFT } });
     expect(first.id).toBe("wi-1");
 
-    // Run 2: marker HIT (wi-1 already exists) -> PATCH wi-1 -> readback. NO create.
+    // Run 2: marker HIT (wi-1 already exists) -> read twice -> PATCH wi-1 -> readback. NO create.
     fetchMock.mockReset();
     fetchMock
       .mockResolvedValueOnce(jsonResponse(200, { results: [rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12", title: "Build the thing" })], next_cursor: null }))
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12", title: "Build the thing" })))
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12", title: "Build the thing" })))
       .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" })) // PATCH echo (ignored)
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: ["proj1/plan"], start: "2026-07-10", due: "2026-07-12", title: "Build the thing" })));
     const second = await planeWorkStore.createWorkItem({ item: { ...DRAFT } });
 
     expect(second.id).toBe("wi-1"); // converged on the SAME item
-    expect(fetchMock.mock.calls[1][1].method).toBe("PATCH");
-    expect(fetchMock.mock.calls[1][0]).toContain("/work-items/wi-1/");
+    expect(fetchMock.mock.calls[3][1].method).toBe("PATCH");
+    expect(fetchMock.mock.calls[3][0]).toContain("/work-items/wi-1/");
     expect(fetchMock.mock.calls.every((c) => (c[1]?.method ?? "GET") !== "POST")).toBe(true);
   });
 
@@ -300,17 +303,19 @@ describe("planeWorkStore — update / close (CAS, date-clear, read-after-write)"
   it("updateWorkItem: GET current, PATCH the merged draft, read-back the landed item", async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: [], title: "T" })))
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", deps: [], title: "T" })))
       .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" })) // PATCH echo
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "in_progress", deps: [], title: "T" })));
 
     const item = await planeWorkStore.updateWorkItem({ id: "wi-1", patch: { status: "in_progress" } });
     expect(item.status).toBe("in_progress");
-    expect(fetchMock.mock.calls[1][1].method).toBe("PATCH");
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body as string).description_html).toContain("status: in_progress");
+    expect(fetchMock.mock.calls[2][1].method).toBe("PATCH");
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body as string).description_html).toContain("status: in_progress");
   });
 
   it("date CLEAR: a null date is sent explicitly and read-back verified", async () => {
     fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", due: "2026-07-12", title: "T" })))
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", due: "2026-07-12", title: "T" })))
       .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", due: null, title: "T" })));
@@ -318,12 +323,13 @@ describe("planeWorkStore — update / close (CAS, date-clear, read-after-write)"
     const item = await planeWorkStore.updateWorkItem({ id: "wi-1", patch: { dueDate: null } });
     expect(item.dueDate).toBeNull();
     // The PATCH sent target_date: null explicitly (so Plane clears it).
-    const sent = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+    const sent = JSON.parse(fetchMock.mock.calls[2][1].body as string);
     expect(sent.target_date).toBeNull();
   });
 
   it("date CLEAR that Plane silently IGNORES fails LOUDLY (never a silent no-op)", async () => {
     fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", due: "2026-07-12", title: "T" })))
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "todo", due: "2026-07-12", title: "T" })))
       .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
       // read-back STILL shows the old date -> the clear did not land.
@@ -354,6 +360,7 @@ describe("planeWorkStore — update / close (CAS, date-clear, read-after-write)"
 
   it("closeWorkItem transitions to done (default) via a read-back-verified PATCH", async () => {
     fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "in_progress", title: "T" })))
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "in_progress", title: "T" })))
       .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ id: "wi-1", key: "proj1/build", status: "done", title: "T" })));
@@ -1334,6 +1341,9 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
       .mockResolvedValueOnce(
         jsonResponse(200, { results: [rawItem({ ...full, status: "in_progress" })], next_page_results: false }),
       )
+      // The item is read, and once more directly before the write.
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ ...full, status: "in_progress" })))
+      .mockResolvedValueOnce(jsonResponse(200, rawItem({ ...full, status: "in_progress" })))
       .mockResolvedValueOnce(jsonResponse(200, { id: "wi-1" }))
       .mockResolvedValueOnce(jsonResponse(200, rawItem({ ...full, status: "backlog" })));
     const err = await planeWorkStore.createWorkItem({ item: draft("build") }).catch((e) => e);
@@ -1349,7 +1359,7 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
  *  PATCH that changes only the fields it is sent. */
 function statefulPlane(
   items: Array<Record<string, unknown>>,
-  opts: { drop?: string; clears?: string; sets?: Record<string, unknown>; stores?: (html: string) => string } = {},
+  opts: { drop?: string; clears?: string; sets?: Record<string, unknown>; stores?: (html: string) => string; edit?: Record<string, unknown>; editAfterSearch?: Record<string, unknown> } = {},
 ) {
   const writes: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
@@ -1367,9 +1377,17 @@ function statefulPlane(
       if (opts.stores && body.description_html !== undefined) target.description_html = opts.stores(String(body.description_html));
       return jsonResponse(200, target);
     }
-    if (url.includes("/work-items/?")) return jsonResponse(200, { results: items, next_page_results: false });
+    if (url.includes("/work-items/?")) {
+      const rows = jsonResponse(200, { results: items, next_page_results: false });
+      if (opts.editAfterSearch) Object.assign(items[0], opts.editAfterSearch);
+      return rows;
+    }
     const found = items.find((i) => url === `${PROJECT_BASE}/work-items/${i.id}/`);
-    return found ? jsonResponse(200, found) : jsonResponse(404, {});
+    const answer = found ? jsonResponse(200, found) : jsonResponse(404, {});
+    // What a person saves directly after the first read of the item.
+    if (found && opts.edit) Object.assign(found, opts.edit);
+    opts.edit = undefined;
+    return answer;
   });
   return writes;
 }
@@ -1963,6 +1981,61 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       expect((await update({ naturalKey: KEY, title: "New", dueDate: "2026-07-20" })).value.updated).toBe(true);
       expect(items[0]).toMatchObject({ description_html: html, description_stripped: "Only text" });
       expect(writes).toHaveLength(1);
+    }
+  });
+
+  // Each way an item is written, with an edit a person saves between the first read of
+  // the item and the write. Breaks if such an edit is written over or not noticed.
+  const WRITES: Array<[string, () => Promise<{ code: string; message: string } | undefined>]> = [
+    ...[{ status: "todo" }, { body: "New" }, { title: "New" }, { dueDate: "2026-07-20" }].map(
+      (fields) => [`update ${Object.keys(fields)[0]}`, async () => (await update({ naturalKey: KEY, ...fields })).value.error] as [string, () => Promise<any>],
+    ),
+    ["close", async () => ((await planeWorkItemCloseHandler({ naturalKey: KEY, status: "cancelled" })).structuredContent as any).error],
+    ["the store's updateWorkItem", () => planeWorkStore.updateWorkItem({ id: "wi-9", patch: { status: "todo" } }).then(() => undefined, (e) => e)],
+    ["the store's closeWorkItem", () => planeWorkStore.closeWorkItem({ id: "wi-9", status: "cancelled" }).then(() => undefined, (e) => e)],
+    ["the store's createWorkItem on an item that exists", () => planeWorkStore.createWorkItem({ item: { ...DRAFT } }).then(() => undefined, (e) => e)],
+  ];
+  const STORED = `<p>Old</p><p></p>${DONE}`;
+  const EDITS: Array<[string, Record<string, unknown>]> = [
+    ["new words", { description_html: STORED.replace("Old", "Old and more") }],
+    ["another format only", { description_html: STORED.replace("Old", "<strong>Old</strong>") }],
+    ["another status", { description_html: STORED.replace("done", "in_progress") }],
+    ["another date", { target_date: "2026-08-01" }],
+    ["another assignee", { assignees: ["member-2"] }],
+    ["words behind the marker of the title", { name: "Build the thing [cinatra-work:proj1/build] urgent" }],
+  ];
+  it.each(WRITES.flatMap(([way, run]) => EDITS.map(([what, edit]) => [way, what, run, edit] as const)))("%s: an edit between the read and the write (%s) is kept and the call refused (cinatra#7957)", async (_way, _what, run, edit) => {
+    // With a new time stamp of Plane, with one that Plane did not renew, and on a
+    // build that returns none.
+    for (const [before, after] of [["2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z"], ["2026-07-01T00:00:00Z", "2026-07-01T00:00:00Z"], [undefined, undefined]]) {
+      const items = holding(STORED, { updated_at: before });
+      const writes = statefulPlane(items, { edit: { ...edit, updated_at: after } });
+      const error = await run();
+      expect(error).toMatchObject({ code: "conflict", message: expect.stringMatching(before !== after ? /^version conflict for work item wi-9: expected "2026-07-01T00:00:00Z", live "2026-07-02T00:00:00Z"$/ : /^version conflict for work item wi-9: expected "h\w+", live "h\w+"$/) });
+      expect(writes).toEqual([]);
+      expect(items[0]).toMatchObject(edit);
+      // Without an edit the same call writes once.
+      const again = statefulPlane(holding(STORED, { updated_at: before }));
+      expect(await run()).toBeUndefined();
+      expect(again).toHaveLength(1);
+    }
+  });
+
+  it.each(WRITES)("%s: an item that lost its key or is gone directly before the write is not written (cinatra#7957)", async (_way, run) => {
+    const other = statefulPlane(holding(STORED), { edit: { name: "Build the thing [cinatra-work:proj1/other]" } });
+    expect(await run()).toMatchObject({ code: "conflict", message: 'work item wi-9 no longer carries the natural key "proj1/build"; nothing was changed' });
+    const gone = statefulPlane(holding(STORED), { edit: { id: "wi-gone" } });
+    expect(await run()).toMatchObject({ code: "not_found", message: "work item wi-9 does not exist" });
+    expect([...other, ...gone]).toEqual([]);
+  });
+
+  it.each(["My own task", "My own task [cinatra-work:proj1/other]"])("an item that a person takes away from the key directly after the search (%s) is not written over (cinatra#7957)", async (name) => {
+    for (const [, run] of WRITES.filter(([way]) => /^(update|close)|createWorkItem/.test(way))) {
+      const items = holding(STORED);
+      const writes = statefulPlane(items, { editAfterSearch: { name } });
+      expect(await run()).toMatchObject({ code: "conflict", message: 'work item wi-9 no longer carries the natural key "proj1/build"; nothing was changed' });
+      expect(writes).toEqual([]);
+      expect(items[0].name).toBe(name);
     }
   });
 
