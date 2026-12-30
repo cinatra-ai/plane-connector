@@ -1794,9 +1794,13 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     });
   });
 
-  it.each(CHANGES)("a failed read after a good answer to the write of %o is never reported as done (cinatra#7957)", async (fields) => {
-    planeAnswers({ read: () => jsonResponse(503, {}) });
-    await expect(direct(fields)).rejects.toMatchObject({ code: "transport" });
+  // Breaks if the caller is not told that Plane accepted the change.
+  it.each(CHANGES.flatMap((fields) => [[503, fields] as const, [404, fields] as const]))("a read that answers %i after an accepted write of %o is write_verification (cinatra#7957)", async (status, fields) => {
+    planeAnswers({ read: () => jsonResponse(status, {}) });
+    await expect(direct(fields)).rejects.toMatchObject({
+      code: "write_verification",
+      message: "Plane write of proj1/build reported success but the item could not be read back",
+    });
   });
 
   it("an answer to the write that names no id is no loss (cinatra#7957)", async () => {

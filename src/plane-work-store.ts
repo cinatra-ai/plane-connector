@@ -1006,13 +1006,16 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       );
     }
 
-    const back = await getRawById(input.id);
-    if (!back) {
-      throw new PlaneWorkStoreError(
+    const notReadBack = (cause?: unknown) =>
+      new PlaneWorkStoreError(
         "write_verification",
         `Plane write of ${current.naturalKey} reported success but the item could not be read back`,
+        cause,
       );
-    }
+    const back = await getRawById(input.id).catch((cause: unknown) => {
+      throw notReadBack(cause);
+    });
+    if (!back) throw notReadBack();
     const landed = toWorkItem(back);
     // The whole expected state must read back: a named date with its new value,
     // a date that was not named with the value read before the write, and the

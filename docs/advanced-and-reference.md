@@ -64,8 +64,8 @@ project; an unknown input field is refused:
   are changed in Plane itself. A date cannot be removed. No field to change, a
   day that does not exist and a due date before the start date are refused.
   A new title needs a letter or digit and may not hold a mark this connector
-  reserves. It is refused when the stored title holds such a mark or words behind
-  its key marker.
+  reserves. It is refused when the stored title holds words behind its key
+  marker or another such mark.
   A call whose values are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
