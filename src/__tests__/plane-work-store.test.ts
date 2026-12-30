@@ -1932,6 +1932,8 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["has a word behind the status", html("done today")],
     ["has a formatted status", html("<b>done</b>")],
     ["is there twice", html("done") + block("done")],
+    ["has a second opening mark", `<p>[cinatra-work-store]</p>${html("done")}`],
+    ["has a second closing mark", `${html("done")}<p>[/cinatra-work-store]</p>`],
     ["is there a second time with a formatted mark", html("done") + block("done").replaceAll("cinatra-", "<b>cinatra</b>-")],
   ])("a status block that %s is refused for a status, and not for a title and a date", async (_what, stored) => {
     const over = { description_html: stored, ...(stored === null ? { description: copyOf(html("done")) } : {}) };
@@ -2010,10 +2012,12 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["missing", () => null],
     ["blank", () => " \n\u00a0"],
     ["in a form that is no text", () => ({ type: "doc" })],
+    ["with more empty lines", (copy) => copy.replace(/\n\n/g, "\n\n\n\n")],
     ["with other blanks at line ends", (copy) => `\n${copy.replace(/\n/g, " \u00a0\r\n")}`],
   ];
   const OTHER: Array<[string, (copy: string) => unknown]> = [
     ["with another word", (copy) => copy.replace("twice", "once")],
+    ["with one more blank in a line", (copy) => copy.replace("Do the", "Do  the")],
     ["with its lines joined", (copy) => copy.replace(/\n/g, " ")],
     ["with two lines joined", (copy) => copy.replace("build\ntwice", "build twice")],
     ["with another status", (copy) => copy.replace(/status: \w+/, "status: cancelled")],
@@ -2036,15 +2040,35 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     expect(answer).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan"] } });
   });
 
+  // Plane may store a no-break space as such or as `&nbsp;`, and a copy may hold a blank.
+  it.each(["&nbsp;", "\u00a0", " "].flatMap((stored) => ["\u00a0", " "].map((copied) => [stored, copied])))(
+    "a text with %j is the same as a copy with %j",
+    async (stored, copied) => {
+      const text = (status: string) => `<div><p>a${stored}b</p>${block(status)}</div>`;
+      const copies = (status: string) => {
+        const copy = copyOf(text(status)).replace(stored, copied);
+        return { description_stripped: copy, description: copy };
+      };
+      const { sent, answer } = await run(storedItem({ description_html: text("done"), ...copies("done") }), { status: "todo" }, { stores: () => copies("todo") });
+      expect(sent).toEqual([{ description_html: text("todo") }]);
+      expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
+    },
+  );
+
+  // The other copy is right each time, so neither of the two may stand for both.
   it.each(rows(OTHER))("$name $what is refused before the write and is no confirmation behind it", async ({ name, make }) => {
+    const copies = (stored: unknown) => {
+      const right = copyOf(stored);
+      return { description_stripped: right, description: right, [name]: make(right) };
+    };
     for (const [status, fields] of [["done", { status: "todo" }], ["todo", { status: "todo", title: "New" }]] as const) {
-      expect(await run(item(status, { [name]: make(copyOf(html(status))) }), fields)).toEqual(
+      expect(await run(item(status, copies(html(status))), fields)).toEqual(
         conflict("a plain copy of the text of work item wi-9 does not say the same as the item"),
       );
     }
-    const opened = await run(item("done"), { status: "todo" }, { stores: (held) => ({ [name]: make(copyOf(held.description_html)) }) });
+    const opened = await run(item("done"), { status: "todo" }, { stores: (held) => copies(held.description_html) });
     expect(opened).toEqual({ sent: [{ description_html: html("todo") }], answer: lost("status") });
-    const titled = await run(item("todo"), { status: "todo", title: "New" }, { stores: (held) => ({ [name]: make(copyOf(held.description_html)) }) });
+    const titled = await run(item("todo"), { status: "todo", title: "New" }, { stores: (held) => copies(held.description_html) });
     expect(titled).toEqual({ sent: [{ name: "New [cinatra-work:proj1/build]" }], answer: lost("status") });
   });
 });
