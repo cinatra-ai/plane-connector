@@ -304,13 +304,13 @@ function stripTitleMarker(name: string, naturalKey: string): string {
 /** Reject caller input (title/body) that contains a connector-reserved token —
  *  otherwise a body carrying `[cinatra-work-store]` could be parsed as
  *  authoritative metadata, or corrupt the body strip. Fail-closed, pre-write. */
-function assertNoReservedTokens(draft: PmWorkItemDraftLocal): void {
+function assertNoReservedTokens(draft: PmWorkItemDraftLocal, tokens = RESERVED_TOKENS): void {
   const fields: Array<[string, string]> = [
     ["title", draft.title ?? ""],
     ["body", draft.body ?? ""],
   ];
   for (const [field, value] of fields) {
-    for (const tok of RESERVED_TOKENS) {
+    for (const tok of tokens) {
       if (value.includes(tok)) {
         throw new PlaneWorkStoreError(
           "validation",
@@ -804,9 +804,9 @@ function checkedNewBody(value: string): string {
   return value.replace(/\r\n?/g, "\n").trim();
 }
 
-/** The metadata block in the stored HTML: four paragraphs of its own, as this
- *  connector writes them or as Plane's editor writes them back. */
-const P = '<p(?: class="editor-paragraph-block")?>';
+/** The metadata block in the stored HTML: four paragraphs of its own. Their tags may
+ *  carry attributes: Plane's editor adds a class, an id and the alignment. */
+const P = "<p(?:\\s[^<>]*)?>";
 const STORED_BLOCK = new RegExp(
   `${P}\\[cinatra-work-store\\]</p>${P}status: (backlog|todo|in_progress|blocked|done|cancelled)</p>${P}deps:([^<]*)</p>${P}\\[/cinatra-work-store\\]</p>`,
 );
@@ -849,9 +849,11 @@ function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): str
   const [block, status, deps = ""] = STORED_BLOCK.exec(html) ?? [];
   // Asked of the text too: formatting inside a mark hides it in the HTML.
   const standsOnce = [META_OPEN, META_CLOSE].every((mark) => [html, text].every((held) => held.split(mark).length === 2));
-  // The keys obey the rule of the tools and are all of them read back.
+  // The keys obey the rule of the tools and are all of them read back. Blanks around
+  // a separator, as a person types them, are no part of a key.
   const keys = parseMetaDeps(extractMetaBlockText(text) ?? "");
-  if (block === undefined || !standsOnce || !keys.every(keyFitsMetaBlock) || keys.join("|") !== stripHtmlToText(deps)) {
+  const written = stripHtmlToText(deps).split("|").map((key) => key.trim());
+  if (block === undefined || !standsOnce || !keys.every(keyFitsMetaBlock) || keys.join("|") !== written.join("|")) {
     throw refused(`the status block in the text of work item ${raw.id} is missing or not as this connector wrote it`);
   }
   if (!plainCopiesHold(raw, html)) {
@@ -972,7 +974,8 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // (created: false) and never patched, so a caller that only creates never
     // overwrites another writer's item.
     const draft = input.item;
-    assertNoReservedTokens(draft);
+    // The same marks as a change of named fields refuses.
+    assertNoReservedTokens(draft, TITLE_MARKS);
     const calStart = toCalendarDate(draft.startDate ?? null);
     const calDue = toCalendarDate(draft.dueDate ?? null);
     const existing = await findRawByExactKey(draft.naturalKey);

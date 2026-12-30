@@ -72,8 +72,9 @@ project; an unknown input field is refused:
   no difference. White space at its start and end is removed, and it may not hold
   a mark this connector reserves. `status` can only be `todo`, which opens a done
   or cancelled item again; an item in the backlog, in progress or blocked is
-  refused. Both are refused when the status block in the text no longer has the
-  form this connector writes, or when a plain copy that Plane returns says
+  refused. Both are refused when the status block in the text no longer consists
+  of its four paragraphs (the ids and alignment that the editor of Plane adds do
+  not matter), or when a plain copy that Plane returns says
   anything else than the item: another text or line break, another status or one
   that cannot be read, or other dependencies.
   A call whose values are already in place writes nothing (`updated: false`).

@@ -1901,10 +1901,34 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
     expect(value).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan"] } });
   });
 
-  it("the block as the editor of Plane writes it back, with an empty list, is taken over", async () => {
-    const edited = (status: string) => block(status, "").replaceAll("<p>", '<p class="editor-paragraph-block">');
-    const { sent } = await sentBy(storedItem({ description_html: edited("done") }), { status: "todo", body: "Text" });
-    expect(sent).toEqual([{ description_html: `<div><p>Text</p><p></p>${edited("todo")}</div>` }]);
+  // Breaks if a task is refused after a person has edited its text in Plane: the
+  // editor gives every paragraph an id of its own, and an alignment on request.
+  it.each([
+    ["a class", () => 'class="editor-paragraph-block"'],
+    ["a class and an id", (n: number) => `class="editor-paragraph-block" data-id="0b9f3c1e-5d2a-4c7b-9e10-00000000000${n}"`],
+    ["an id, an alignment and a class", (n: number) => `data-id="0b9f3c1e-5d2a-4c7b-9e10-00000000000${n}" style="text-align: center" class="editor-paragraph-block"`],
+  ])("the block as the editor of Plane writes it back, with %s on each paragraph, is taken over", async (_what, attributes) => {
+    for (const deps of ["", " proj1/plan"]) {
+      const edited = (status: string) => {
+        let n = 0;
+        return block(status, deps).replace(/<p>/g, () => `<p ${attributes(++n)}>`);
+      };
+      const text = `<p ${attributes(9)}>A <strong>corrected</strong> word</p>`;
+      const stored = () => storedItem({ description_html: `${text}${edited("done")}` });
+      const opened = await sentBy(stored(), { status: "todo" });
+      expect(opened.sent).toEqual([{ description_html: `${text}${edited("todo")}` }]);
+      expect(opened.value).toMatchObject({ updated: true, item: { body: "A corrected word", status: "todo", dependsOn: deps ? ["proj1/plan"] : [] } });
+      const changed = await sentBy(stored(), { body: "Text" });
+      expect(changed.sent).toEqual([{ description_html: `<div><p>Text</p><p></p>${edited("done")}</div>` }]);
+      expect(changed.value).toMatchObject({ updated: true, item: { body: "Text", status: "done", dependsOn: deps ? ["proj1/plan"] : [] } });
+      expect(await sentBy(stored(), { body: "A corrected word" })).toMatchObject({ sent: [], value: { updated: false } });
+    }
+  });
+
+  it.each([" proj1/plan | proj1/x", "&nbsp;proj1/plan&nbsp;|&nbsp;proj1/x&nbsp;", "proj1/plan| proj1/x "])("the dependencies %j with blanks around the bar are taken over as they stand", async (deps) => {
+    const { sent, value } = await sentBy(storedItem({ description_html: `${RICH}${block("done", deps)}</div>` }), { status: "todo" });
+    expect(sent).toEqual([{ description_html: `${RICH}${block("todo", deps)}</div>` }]);
+    expect(value).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan", "proj1/x"] } });
   });
 
   // Breaks if a good write is reported as lost for the <div> Plane puts around it.
@@ -1978,6 +2002,8 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
     ["has a label in capitals in a key", `${RICH}${block("done", " proj1/plan|x/STATUS:y")}</div>`],
     ["has the label of the dependencies in a key", `${RICH}${block("done", " proj1/plan|deps:y")}</div>`],
     ["has an empty key", `${RICH}${block("done", " proj1/plan||proj1/x")}</div>`],
+    ["has a blank key", `${RICH}${block("done", " proj1/plan | | proj1/x")}</div>`],
+    ["stands in other elements than paragraphs", `${RICH}${block().replace(/<p>/g, "<pre>")}</div>`],
     ["is only in the plain copy", null],
   ])("a text and a status are refused when the status block %s, and a title and a date are not", async (_what, html) => {
     const item = storedItem({ description_html: html, ...(html === null ? { description_stripped: plain("Do the build", "done", "\n") } : {}) });
@@ -2001,6 +2027,14 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
       message: `body may not contain the connector-reserved token "${mark}"`,
     });
     expect(writes).toEqual([]);
+  });
+
+  // Breaks if a task can be created with a text that no change can write again.
+  it.each(["title", "body"])("a new task with the mark of a trigger item in its %s is refused with no Plane call", async (field) => {
+    await expect(
+      planeWorkStore.createWorkItemIfAbsent({ item: { ...DRAFT, [field]: "a [cinatra:run-1] b" } }),
+    ).rejects.toMatchObject({ code: "validation", message: `${field} may not contain the connector-reserved token "[cinatra:"` });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each(["backlog", "in_progress", "blocked", "done", "cancelled"])("the status %s is refused with no Plane call", async (status) => {
