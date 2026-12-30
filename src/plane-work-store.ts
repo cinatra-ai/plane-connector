@@ -997,6 +997,14 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       }
     }
     const answer = await rest<PlaneWorkItem | null>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, patch);
+    // Asked before the next read, which can fail. An answer that names no id says
+    // nothing about the item; the read decides then.
+    if ((answer?.id ?? input.id) !== input.id) {
+      throw new PlaneWorkStoreError(
+        "write_verification",
+        `Plane answered the change of work item ${input.id} with another work item; the change is not confirmed`,
+      );
+    }
 
     const back = await getRawById(input.id);
     if (!back) {
@@ -1018,8 +1026,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       (field) => (landed[field] ?? null) !== expected[field],
     );
     if (patch.name !== undefined && back.name !== patch.name) lost.push("title");
-    // An answer to the write that names no id says nothing about the item.
-    if ([answer?.id ?? input.id, back.id].some((id) => id !== input.id)) lost.push("id");
+    if (back.id !== input.id) lost.push("id");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",

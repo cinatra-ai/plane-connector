@@ -1751,25 +1751,52 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(methods).toEqual(Array(at + 1).fill("GET"));
   });
 
-  it.each([
-    ["the write itself", "PATCH", { title: "New" }],
-    ["the write itself", "PATCH", { dueDate: "2026-07-20" }],
-    ["the read after the write", "GET", { title: "New" }],
-    ["the read after the write", "GET", { dueDate: "2026-07-20" }],
-  ])("another id in the answer to %s (%s) of %o is write_verification (cinatra#7957)", async (_what, wrongAt, fields) => {
+  /** Answers for wi-9, but the write or the read after it as `answers` say. */
+  function planeAnswers(answers: { write?: (item: Record<string, unknown>) => Response; read?: (item: Record<string, unknown>) => Response }) {
     const item = storedItem();
-    let written = false;
+    const methods: string[] = [];
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
-      if (init.method === "PATCH") {
-        written = true;
+      const method = init.method ?? "GET";
+      const written = methods.includes("PATCH");
+      methods.push(method);
+      if (method === "PATCH") {
         Object.assign(item, JSON.parse(String(init.body)));
+        return answers.write?.(item) ?? jsonResponse(200, item);
       }
-      return jsonResponse(200, { ...item, id: written && (init.method ?? "GET") === wrongAt ? "wi-8" : "wi-9" });
+      return (written && answers.read?.(item)) || jsonResponse(200, item);
     });
+    return methods;
+  }
+  const other = (item: Record<string, unknown>) => jsonResponse(200, { ...item, id: "wi-8" });
+  const CHANGES = [{ title: "New" }, { dueDate: "2026-07-20" }];
+
+  // Breaks if the wrong id is lost behind the read after the write.
+  it.each(
+    CHANGES.flatMap((fields) => [
+      ["the read after it is right", fields, undefined] as const,
+      ["the read after it fails", fields, () => jsonResponse(503, {})] as const,
+      ["the item is gone at the read after it", fields, () => jsonResponse(404, {})] as const,
+    ]),
+  )("another id in the answer to the write is write_verification when %s, for %o (cinatra#7957)", async (_what, fields, read) => {
+    const methods = planeAnswers({ write: other, read });
+    await expect(direct(fields)).rejects.toMatchObject({
+      code: "write_verification",
+      message: "Plane answered the change of work item wi-9 with another work item; the change is not confirmed",
+    });
+    expect(methods.at(-1)).toBe("PATCH");
+  });
+
+  it.each(CHANGES)("another id at the read after a good answer to the write of %o is write_verification (cinatra#7957)", async (fields) => {
+    planeAnswers({ read: other });
     await expect(direct(fields)).rejects.toMatchObject({
       code: "write_verification",
       message: "Plane does not hold work item wi-9 as it should after the change: id",
     });
+  });
+
+  it.each(CHANGES)("a failed read after a good answer to the write of %o is never reported as done (cinatra#7957)", async (fields) => {
+    planeAnswers({ read: () => jsonResponse(503, {}) });
+    await expect(direct(fields)).rejects.toMatchObject({ code: "transport" });
   });
 
   it("an answer to the write that names no id is no loss (cinatra#7957)", async () => {
@@ -1792,9 +1819,9 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(methods).toEqual(["GET", "GET"]);
   });
 
-  it("a title Plane does not persist is write_verification (cinatra#7957)", async () => {
-    statefulPlane([storedItem()], { drop: "name" });
-    expect((await update({ naturalKey: KEY, title: "New" })).value.error).toEqual({
+  it("a title that only the answer to the write shows is write_verification (cinatra#7957)", async () => {
+    planeAnswers({ read: (item) => jsonResponse(200, { ...item, name: `Build the thing ${MARKER}` }) });
+    await expect(direct({ title: "New" })).rejects.toMatchObject({
       code: "write_verification",
       message: "Plane does not hold work item wi-9 as it should after the change: title",
     });
