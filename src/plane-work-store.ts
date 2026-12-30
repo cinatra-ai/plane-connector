@@ -829,6 +829,15 @@ function textBesideBlock(raw: PlaneWorkItem, block: WrittenBlock): string | null
   return form === undefined ? null : read.split(form).join("");
 }
 
+const PLAIN_COPIES = ["description_stripped", "description"] as const;
+
+/** Whether Plane returned a plain copy that holds nothing. An item that holds the
+ *  status block has none that is blank unless its text was lost. A copy that was
+ *  left out, or that is no text, is none. */
+function isBlankCopy(value: unknown): boolean {
+  return typeof value === "string" && value.trim() === "";
+}
+
 /** Whether two texts are the same but for white space: a plain copy of Plane can
  *  keep the line breaks in another way. */
 function isSameText(one: string | null | undefined, other: string | null | undefined): boolean {
@@ -870,9 +879,10 @@ function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): str
 /** Refuses an item that holds the block this connector writes while a plain copy of
  *  it, which is what every tool then reads, holds anything else but for white space.
  *  A repeated call would otherwise report success on a copy that an earlier write
- *  lost. An item without a plain copy is read from its HTML and always agrees. */
+ *  lost. An item whose plain copy was left out is read from its HTML and agrees. */
 function assertPlainCopyAgrees(raw: PlaneWorkItem): void {
-  if (!findWrittenBlock(raw.description_html) || isSameText(readDescription(raw), stripHtmlToText(raw.description_html))) return;
+  if (!findWrittenBlock(raw.description_html)) return;
+  if (!PLAIN_COPIES.some((copy) => isBlankCopy(raw[copy])) && isSameText(readDescription(raw), stripHtmlToText(raw.description_html))) return;
   throw new PlaneWorkStoreError(
     "conflict",
     `the plain copy of the text of work item ${raw.id}, which is what is read, does not hold what the item itself holds; nothing was changed`,
@@ -933,8 +943,8 @@ function fieldsPatch(
 
 /** Whether Plane holds the description it should after a write: letter by letter
  *  the one that was `sent`, or without one everything it held before, its plain
- *  copies too. Plane makes those anew from a sent text, so then they only must not
- *  be gone or blank, and what every tool reads must be the block that was sent and,
+ *  copies too. Plane makes those anew from a sent text, so then none may be gone or
+ *  come back blank, and what every tool reads must be the block that was sent and,
  *  but for white space, the new `body`, or without one the text read before. */
 function isDescriptionConfirmed(
   before: PlaneWorkItem,
@@ -944,16 +954,16 @@ function isDescriptionConfirmed(
 ): boolean {
   // A copy that is no text is not read by any tool either.
   const textOf = (value: unknown) => (typeof value === "string" ? value : "");
-  const copies = ["description_stripped", "description"] as const;
   if (typeof sent !== "string") {
-    return ([...copies, "description_html"] as const).every((form) => textOf(after[form]) === textOf(before[form]));
+    if (PLAIN_COPIES.some((copy) => isBlankCopy(after[copy]) && !isBlankCopy(before[copy]))) return false;
+    return ([...PLAIN_COPIES, "description_html"] as const).every((form) => textOf(after[form]) === textOf(before[form]));
   }
   const blockBefore = findWrittenBlock(before.description_html);
   const blockSent = findWrittenBlock(sent);
   if (after.description_html !== sent || !blockBefore || !blockSent) return false;
   const beside = textBesideBlock(after, blockSent);
   return (
-    copies.every((copy) => !textOf(before[copy]).trim() || textOf(after[copy]).trim() !== "") &&
+    PLAIN_COPIES.every((copy) => !isBlankCopy(after[copy]) && (!textOf(before[copy]) || textOf(after[copy]) !== "")) &&
     beside !== null &&
     isSameText(beside, body ?? textBesideBlock(before, blockBefore))
   );

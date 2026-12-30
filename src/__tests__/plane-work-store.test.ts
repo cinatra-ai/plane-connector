@@ -1935,6 +1935,39 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect((await update({ naturalKey: KEY, status: "todo" })).value).toMatchObject({ updated: true, item: { status: "todo" } });
   });
 
+  // Breaks if a blank copy is taken for one that was left out.
+  it.each(["description_stripped", "description"])("a plain copy (%s) that was not there and comes back blank is not confirmed, also when the call is repeated (cinatra#7957)", async (copy) => {
+    const html = `<p>Old</p><p></p>${DONE}`;
+    for (const fields of [{ status: "todo" }, { body: "New" }, { title: "New" }, { dueDate: "2026-07-20" }]) {
+      for (const before of [{}, { [copy]: null }]) {
+        for (const now of ["", " \n\u00a0"]) {
+          const writes = statefulPlane(holding(html, before), { sets: { [copy]: now } });
+          expect([fields, (await update({ naturalKey: KEY, ...fields })).value.error]).toEqual([fields, NOT_CONFIRMED]);
+          expect([fields, (await update({ naturalKey: KEY, ...fields })).value.error]).toEqual([fields, COPY_DIFFERS]);
+          expect(writes).toHaveLength(1);
+        }
+        // A copy that is left out is no loss: the item is read from its rich text.
+        const writes = statefulPlane(holding(html, before));
+        expect((await update({ naturalKey: KEY, ...fields })).value.updated).toBe(true);
+        expect((await update({ naturalKey: KEY, ...fields })).value.updated).toBe(false);
+        expect(writes).toHaveLength(1);
+      }
+    }
+    // Each copy counts, also beside another one that is good or was blank before.
+    const other = copy === "description" ? "description_stripped" : "description";
+    const text = "Old\n\n[cinatra-work-store]\nstatus: done\ndeps: proj1/plan\n[/cinatra-work-store]";
+    for (const beside of [text, ""]) {
+      statefulPlane(holding(html, { [other]: beside }), { sets: { [copy]: "" } });
+      for (const error of [NOT_CONFIRMED, COPY_DIFFERS]) expect((await update({ naturalKey: KEY, title: "New" })).value.error).toEqual(error);
+    }
+    const good = text.replace("done", "todo");
+    statefulPlane(holding(html, { [other]: text }), { sets: { [other]: good, [copy]: "" } });
+    for (const error of [NOT_CONFIRMED, COPY_DIFFERS]) expect((await update({ naturalKey: KEY, status: "todo" })).value.error).toEqual(error);
+    // One that was blank before and stays so is not lost by a new title.
+    statefulPlane(holding(html, { [copy]: "" }));
+    expect((await update({ naturalKey: KEY, title: "New" })).value.updated).toBe(true);
+  });
+
   // Breaks if the text of the copy that every tool reads is not looked at.
   it.each(["description_stripped", "description"])("a plain copy (%s) that does not hold the new text is not confirmed, also when the call is repeated (cinatra#7957)", async (copy) => {
     const copyOf = (body: string, status = "done") => `${body}\n\n[cinatra-work-store]\nstatus: ${status}\ndeps: proj1/plan\n[/cinatra-work-store]`;
