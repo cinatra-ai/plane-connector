@@ -68,8 +68,8 @@ project; an unknown input field is refused:
   marker or another such mark.
   `status` can only be `todo`, which opens a done or cancelled item again; an
   item in the backlog, in progress or blocked is refused. It is refused too when
-  the status block does not stand once in the text with its status in a paragraph
-  of its own, and when a plain copy that Plane returns is not the whole text of
+  the status block does not stand once in the text, from its opening to its closing
+  mark and with its status in a paragraph of its own, and when a plain copy that Plane returns is not the whole text of
   the item. Only the word of the status is changed in the text.
   A call whose values are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can

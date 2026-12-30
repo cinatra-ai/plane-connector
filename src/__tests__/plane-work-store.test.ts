@@ -1344,7 +1344,8 @@ describe("planeWorkStore: a repeated create keeps the stored status", () => {
 // ── plane_work_item_update (cinatra#6285) ───────────────────────────────────
 
 /** A Plane that keeps one set of items: the list search, the detail read and a
- *  PATCH that changes only the fields it is sent. */
+ *  PATCH that changes only the fields it is sent. The PATCH is answered with the item
+ *  as it was sent; what this Plane keeps instead shows only in the reads behind it. */
 function statefulPlane(
   items: Array<Record<string, unknown>>,
   opts: {
@@ -1362,12 +1363,13 @@ function statefulPlane(
       writes.push({ method, url, body });
       const target = items.find((i) => url === `${PROJECT_BASE}/work-items/${i.id}/`);
       if (!target || method !== "PATCH") return jsonResponse(404, {});
+      const accepted = { ...target, ...body };
       for (const [field, value] of Object.entries(body)) {
         if (field !== opts.drop) target[field] = value;
       }
       if (opts.clears) target[opts.clears] = null;
       if (opts.stores) Object.assign(target, opts.stores(target));
-      return jsonResponse(200, target);
+      return jsonResponse(200, accepted);
     }
     if (url.includes("/work-items/?")) return jsonResponse(200, { results: items, next_page_results: false });
     const found = items.find((i) => url === `${PROJECT_BASE}/work-items/${i.id}/`);
@@ -1932,6 +1934,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["has a word behind the status", html("done today")],
     ["has a formatted status", html("<b>done</b>")],
     ["is there twice", html("done") + block("done")],
+    ["has its end before its start", `<p>[/cinatra-work-store]</p>${html("done").replace("<p>[/cinatra-work-store]</p>", "")}`],
     ["has a second opening mark", `<p>[cinatra-work-store]</p>${html("done")}`],
     ["has a second closing mark", `${html("done")}<p>[/cinatra-work-store]</p>`],
     ["is there a second time with a formatted mark", html("done") + block("done").replaceAll("cinatra-", "<b>cinatra</b>-")],
@@ -1997,6 +2000,21 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     expect(answer).toEqual(lost(name));
   });
 
+  // Plane keeps the asked status, but in a block that is none. A title beside a status
+  // that is right already sends no text, so the block is all there is to ask.
+  it.each<[string, (sent: string) => string]>([
+    ["no end", (sent) => sent.replace("<p>[/cinatra-work-store]</p>", "")],
+    ["its end before its start", (sent) => `<p>[/cinatra-work-store]</p>${sent.replace("<p>[/cinatra-work-store]</p>", "")}`],
+    ["a second start", (sent) => `<p>[cinatra-work-store]</p>${sent}`],
+    ["a second end", (sent) => `${sent}<p>[/cinatra-work-store]</p>`],
+  ])("a status block that has %s behind the write is write_verification", async (_what, stores) => {
+    const plane = { stores: (held: Record<string, unknown>) => ({ description_html: stores(String(held.description_html)) }) };
+    const opened = await run(item("done"), { status: "todo" }, plane);
+    expect(opened).toEqual({ sent: [{ description_html: html("todo") }], answer: lost("status, body") });
+    const titled = await run(item("todo"), { status: "todo", title: "New" }, plane);
+    expect(titled).toEqual({ sent: [{ name: "New [cinatra-work:proj1/build]" }], answer: lost("status") });
+  });
+
   it("paragraphs without a <div> around them are confirmed when Plane adds it", async () => {
     const { sent, answer } = await run(storedItem({ description_html: `${TEXT}${block("done")}` }), { status: "todo" }, {
       stores: (held) => ({ description_html: `<div>${held.description_html}</div>` }),
@@ -2013,11 +2031,15 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["blank", () => " \n\u00a0"],
     ["in a form that is no text", () => ({ type: "doc" })],
     ["with more empty lines", (copy) => copy.replace(/\n\n/g, "\n\n\n\n")],
-    ["with other blanks at line ends", (copy) => `\n${copy.replace(/\n/g, " \u00a0\r\n")}`],
+    ["with other blanks at line ends", (copy) => copy.replace(/\n/g, " \u00a0\r\n")],
+    ["with empty lines before and behind it", (copy) => `\n \n${copy}\n\n`],
   ];
   const OTHER: Array<[string, (copy: string) => unknown]> = [
     ["with another word", (copy) => copy.replace("twice", "once")],
     ["with one more blank in a line", (copy) => copy.replace("Do the", "Do  the")],
+    ["with a blank before its first line", (copy) => ` ${copy}`],
+    ["with an empty line and a tab before its first line", (copy) => `\n\t${copy}`],
+    ["with a blank before another line", (copy) => copy.replace("\ntwice", "\n twice")],
     ["with its lines joined", (copy) => copy.replace(/\n/g, " ")],
     ["with two lines joined", (copy) => copy.replace("build\ntwice", "build twice")],
     ["with another status", (copy) => copy.replace(/status: \w+/, "status: cancelled")],
@@ -2054,6 +2076,23 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
       expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
     },
   );
+
+  it.each(["  ", "\u00a0", "&nbsp;", "\t"])("%j before the first word of the text belongs in a copy too", async (indent) => {
+    const text = (status: string) => `<div><p>${indent}Build</p>${block(status)}</div>`;
+    const copies = (status: string, before: string) => {
+      const copy = copyOf(text(status)).replace(indent, before);
+      return { description_stripped: copy, description: copy };
+    };
+    const own = indent === "&nbsp;" ? " " : indent;
+    const stored = (before: string) => storedItem({ description_html: text("done"), ...copies("done", before) });
+    const { sent, answer } = await run(stored(own), { status: "todo" }, { stores: () => copies("todo", own) });
+    expect(sent).toEqual([{ description_html: text("todo") }]);
+    expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
+    expect(await run(stored(""), { status: "todo" })).toEqual(
+      conflict("a plain copy of the text of work item wi-9 does not say the same as the item"),
+    );
+    expect((await run(stored(own), { status: "todo" }, { stores: () => copies("todo", "") })).answer).toEqual(lost("status"));
+  });
 
   // The other copy is right each time, so neither of the two may stand for both.
   it.each(rows(OTHER))("$name $what is refused before the write and is no confirmation behind it", async ({ name, make }) => {
