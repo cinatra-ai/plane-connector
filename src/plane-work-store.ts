@@ -870,7 +870,7 @@ function hasPlainCopy(raw: PlaneWorkItem): boolean {
  *  character. A ">" in the quotes of an attribute does not end a tag, and a "<" that
  *  begins none is text. */
 function textAndTags(html: string): string[] {
-  return html.split(/(<(?:"[^"]*"|'[^']*'|[^'"<>])*>)/).map((part, i) => (i % 2 === 1 ? part : decodedText(part)));
+  return html.split(/(<(?=[a-z\/!?])(?:"[^"]*"|'[^']*'|[^'"<>])*>)/i).map((part, i) => (i % 2 === 1 ? part : decodedText(part)));
 }
 
 /** Whether two HTMLs have the same tags to the letter and the same characters between
@@ -903,7 +903,7 @@ function openedDescription(raw: PlaneWorkItem): string | null {
   const refused = (why: string) => new PlaneWorkStoreError("conflict", `${why}; nothing was changed`);
   const found = storedStatus(raw);
   if (found === null) {
-    throw refused(`the text of work item ${raw.id} holds an HTML comment, or not exactly one status block as this connector writes it`);
+    throw refused(`the text of work item ${raw.id} does not hold exactly one status block as this connector writes it, without an HTML comment or another mark of such a block`);
   }
   if (hasPlainCopy(raw)) {
     throw refused(`Plane returns a plain copy of the text of work item ${raw.id}, and this connector does not compare the two`);

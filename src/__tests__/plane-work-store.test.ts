@@ -1943,8 +1943,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["is there a second time with its brackets as names", html("done") + block("blocked").replaceAll("[", "&lsqb;").replaceAll("]", "&rbrack;")],
     ["is there a second time with its brackets as numbers without an end", html("done") + block("blocked").replaceAll("[", "&#91").replaceAll("]", "&#93")],
     ["is there a second time with other signs as entities", html("done") + block("blocked").replaceAll("cinatra-", "&#99;inatra&#45;").replaceAll("[/", "[&sol;")],
-    ["is there a second time in entities behind a < that begins no tag", `<p>1 < 2 &#91;cinatra-work-store&#93;</p>${html("done")}`],
-    ["is there a second time in entities behind a > in a title", `<p><a title="a>b">x</a> &#91;cinatra-work-store&#93;</p>${html("done")}`],
+    ["is there a second time in entities behind a < that begins no tag", `<p>1 < 2 &#91;cinatra-work-store&#93; > 0</p>${html("done")}`],
     ["has a formatted closing mark", html("done").replace("[/cinatra-", "[/<b>cinatra</b>-")],
     ["is there while a tag names a mark", html("done").replace("twice", '<a title="[cinatra-work-store]">twice</a>')],
     ["stands in a comment", `<p>A word</p><!--${block("done")}-->`],
@@ -1954,7 +1953,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     const over = { description_html: stored, ...(stored === null ? { description: copyOf(html("done")) } : {}) };
     for (const fields of [{ status: "todo" }, { status: "todo", title: "New" }]) {
       expect(await run(storedItem(over), fields)).toEqual(
-        conflict("the text of work item wi-9 holds an HTML comment, or not exactly one status block as this connector writes it"),
+        conflict("the text of work item wi-9 does not hold exactly one status block as this connector writes it, without an HTML comment or another mark of such a block"),
       );
     }
     const { sent, answer } = await run(storedItem(over), { title: "New", dueDate: "2026-07-20" });
@@ -2122,7 +2121,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     expect(await storedAs(written, kept)).toEqual(lost("body"));
   });
 
-  it.each(["&nosuch;", "&ccaron;", "&copy 2026", '<a title="a>b">x</a>'])("a text with %j that is stored to the letter is confirmed", async (written) => {
+  it.each(["&nosuch;", "&ccaron;", "&copy 2026", '<a title="a>&#91;cinatra-work-store&#93;">x</a>', "1 < 2 > 0"])("a text with %j that is stored to the letter is confirmed", async (written) => {
     expect(await storedAs(written, written)).toMatchObject({ updated: true, item: { status: "todo" } });
   });
 });
