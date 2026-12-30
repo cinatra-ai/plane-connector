@@ -11,6 +11,8 @@
 // matching the sibling connectors' setup actions. The guard fails closed on a
 // denied/absent actor, so a directly-POSTed action can never bypass the page.
 
+import { isDeepStrictEqual } from "node:util";
+
 import { z } from "zod";
 import { requireExtensionAction } from "@cinatra-ai/sdk-extensions";
 import { getPlaneDeps, type PlaneInstanceConfig } from "./deps";
@@ -54,7 +56,8 @@ const connectSchema = z.object({
  * Connect (or update) the Plane instance from the setup form: validate the
  * input, ask Plane with exactly these values, encrypt the PAT via the host
  * secretsCodec, and persist the instance config through the already-wired
- * saveInstanceConfig. When Plane does not answer, nothing is stored. On update, a
+ * saveInstanceConfig. When Plane does not answer, or the stored settings changed
+ * while it was asked, nothing is stored. On update, a
  * blank token field keeps the stored (encrypted) PAT, but only for the address it
  * was stored with: a changed address needs the token again. The PAT is never
  * stored in plaintext.
@@ -104,5 +107,11 @@ export async function connectPlaneAction(formData: FormData): Promise<void> {
   };
 
   await assertPlaneInstanceAnswers(config, pat);
+  // Another save can land while Plane is asked, and this one would write its older
+  // values over it. The host keeps settings it has read for up to ten seconds in
+  // each process, so a save in another process can still be missed.
+  if (!isDeepStrictEqual(await deps.loadInstanceConfig(), existing)) {
+    throw new Error("The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.");
+  }
   await deps.saveInstanceConfig(config);
 }

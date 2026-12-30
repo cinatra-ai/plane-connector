@@ -432,6 +432,59 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     expect(saved).toHaveLength(1);
   });
 
+  const CHANGED = "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.";
+
+  it("a save with a blank token does not write the old token over a save that lands while Plane is asked", async () => {
+    let stored = STORED;
+    const { deps, saved } = makeDeps({ decryptSecret: () => "stored-token", loadInstanceConfig: async () => ({ ...stored }) });
+    const save = deps.saveInstanceConfig;
+    deps.saveInstanceConfig = async (config) => {
+      stored = config;
+      await save(config);
+    };
+    registerPlaneConnector(deps);
+    fetchMock.mockImplementationOnce(async () => {
+      await connectPlaneAction(entered({ apiToken: "newer-token" }));
+      return list();
+    });
+
+    await expect(connectPlaneAction(entered({ projectId: "p-2", apiToken: "" }))).rejects.toThrow(CHANGED);
+
+    expect(requests().map(([, , token]) => token)).toEqual(["stored-token", "newer-token"]);
+    expect(saved).toMatchObject([{ projectId: "p-1", encryptedPat: { ciphertext: "enc(newer-token|custom-instance-id)" } }]);
+    expect(stored).toBe(saved[0]);
+  });
+
+  it.each<[string, PlaneInstanceConfig | null, PlaneInstanceConfig | null]>([
+    ["the address", STORED, { ...STORED, baseUrl: "https://other.example.com" }],
+    ["the workspace", STORED, { ...STORED, workspaceSlug: "other" }],
+    ["the project", STORED, { ...STORED, projectId: "p-9" }],
+    ["the token", STORED, { ...STORED, encryptedPat: { ciphertext: "NEW_CT", iv: "NEW_IV" } }],
+    ["the time of the save", STORED, { ...STORED, updatedAt: "2020-01-02T00:00:00.000Z" }],
+    ["first settings", null, STORED],
+    ["no settings any more", STORED, null],
+  ])("a change meanwhile of only this is not written over: %s", async (_what, before, after) => {
+    let stored = before;
+    const { deps, saved } = makeDeps({ loadInstanceConfig: async () => stored });
+    registerPlaneConnector(deps);
+    fetchMock.mockImplementation(async () => {
+      stored = after;
+      return list();
+    });
+    await expect(connectPlaneAction(entered())).rejects.toThrow(CHANGED);
+    expect(saved).toEqual([]);
+  });
+
+  // Breaks if the settings are compared as text: the host answers from its memory or from the database.
+  it("the same settings with their fields in another order are no change", async () => {
+    const reordered = Object.fromEntries(Object.entries(STORED).reverse()) as PlaneInstanceConfig;
+    const answers = [STORED, reordered];
+    const { deps, saved } = makeDeps({ loadInstanceConfig: async () => answers.shift() ?? null });
+    registerPlaneConnector(deps);
+    await connectPlaneAction(entered());
+    expect(saved).toHaveLength(1);
+  });
+
   // Breaks if fetch follows a redirect by itself, with the token.
   it("tells fetch not to follow a redirect", async () => {
     registerPlaneConnector(makeDeps().deps);
