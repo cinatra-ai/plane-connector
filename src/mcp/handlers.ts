@@ -18,7 +18,8 @@ import {
 import {
   planeWorkStore,
   PlaneWorkStoreError,
-  keyFitsMetaBlock,
+  isNaturalKey,
+  NATURAL_KEY_FORM,
   textToHtml,
   type PmWorkItemLocal,
 } from "../plane-work-store";
@@ -155,16 +156,10 @@ export async function planeProjectsListHandler(): Promise<PlaneProject[]> {
 // an unknown field is refused. Create never writes over an existing item: it
 // returns that item unchanged. Update changes only the fields it is given.
 
-// A natural key is carried in the Plane title marker `[cinatra-work:<key>]` and
-// joined with `|` in the dependency list, so `]`, `|` and white space are kept
-// out of it.
 const NaturalKey = z
   .string()
-  .min(1)
-  .max(200)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, "letters, digits and . _ : / - only")
-  .refine((key) => key === key.trim() && !/[\r\n]/.test(key), "no leading or trailing white space or line break")
-  .refine(keyFitsMetaBlock, "may not contain a metadata label (status:, deps:)");
+  .regex(NATURAL_KEY_FORM, "1 to 200 letters, digits and . _ : / - only, the first a letter or digit")
+  .refine(isNaturalKey, "may not contain a metadata label (status:, deps:)");
 
 const CalendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD");
 
@@ -204,12 +199,20 @@ export const WorkItemCreateToolSchema = WorkItemCreateSchema.partial()
   })
   .loose();
 
-/** The fields of an update. A field that is left out is not changed. There is
- *  no title, body, dependency, status, assignee or comment field, and the
- *  object is strict. */
+/** The fields of an update. A field that is left out is not changed. The only
+ *  status is `todo`: closing has its own tool. There is no dependency, assignee
+ *  or comment field, and the object is strict. */
 export const WorkItemUpdateSchema = z
   .object({
     naturalKey: NaturalKey,
+    title: z
+      .string()
+      .trim()
+      .max(500)
+      .regex(/[\p{L}\p{Nd}]/u, "expected at least one letter or digit")
+      .optional(),
+    body: z.string().max(20000).optional(),
+    status: z.enum(["todo"]).optional(),
     startDate: CalendarDate.optional(),
     dueDate: CalendarDate.optional(),
   })
@@ -482,10 +485,12 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
   );
 }
 
-/** Change the start and due date of the item with this natural key
- *  (cinatra#6285). The title, the description (body, status, dependencies),
- *  assignees and comments are not changed. Dates that already hold the given
- *  values are not written again (`updated: false` when none differs). */
+/** Change the named fields of the item with this natural key (cinatra#6285,
+ *  cinatra#7957): title, body, status `todo`, start and due date. Dependencies,
+ *  assignees and comments are not changed. Fields that already hold the given
+ *  values are not written again (`updated: false` when none differs). An item
+ *  that does not carry the key, such as one a person made in Plane, is never
+ *  reached. */
 export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseObjectInput(WorkItemUpdateSchema, "update", raw);
   if ("refused" in parsed) return parsed.refused;
@@ -493,7 +498,7 @@ export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToo
   if (Object.values(fields).every((value) => value === undefined)) {
     return toolRefusal(
       "validation",
-      "name at least one date to change: startDate or dueDate",
+      "name at least one field to change: title, body, status, startDate or dueDate",
     );
   }
   return storeCall(() =>
