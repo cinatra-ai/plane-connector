@@ -1751,7 +1751,12 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect(methods).toEqual(Array(at + 1).fill("GET"));
   });
 
-  it.each([{ title: "New" }, { dueDate: "2026-07-20" }])("an answer with another id after the write of %o is write_verification (cinatra#7957)", async (fields) => {
+  it.each([
+    ["the write itself", "PATCH", { title: "New" }],
+    ["the write itself", "PATCH", { dueDate: "2026-07-20" }],
+    ["the read after the write", "GET", { title: "New" }],
+    ["the read after the write", "GET", { dueDate: "2026-07-20" }],
+  ])("another id in the answer to %s (%s) of %o is write_verification (cinatra#7957)", async (_what, wrongAt, fields) => {
     const item = storedItem();
     let written = false;
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
@@ -1759,12 +1764,22 @@ describe("plane_work_item_update (cinatra#6285)", () => {
         written = true;
         Object.assign(item, JSON.parse(String(init.body)));
       }
-      return jsonResponse(200, { ...item, id: written ? "wi-8" : "wi-9" });
+      return jsonResponse(200, { ...item, id: written && (init.method ?? "GET") === wrongAt ? "wi-8" : "wi-9" });
     });
     await expect(direct(fields)).rejects.toMatchObject({
       code: "write_verification",
       message: "Plane does not hold work item wi-9 as it should after the change: id",
     });
+  });
+
+  it("an answer to the write that names no id is no loss (cinatra#7957)", async () => {
+    const item = storedItem();
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      if (init.method !== "PATCH") return jsonResponse(200, item);
+      Object.assign(item, JSON.parse(String(init.body)));
+      return jsonResponse(200, {});
+    });
+    expect(await direct({ title: "New" })).toMatchObject({ updated: true, item: { title: "New" } });
   });
 
   it("an item that is gone before the new title is written is not_found, with no write (cinatra#7957)", async () => {
