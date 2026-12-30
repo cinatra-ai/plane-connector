@@ -901,25 +901,34 @@ function isSameText(one: string | null | undefined, other: string | null | undef
   return withoutWhiteSpace(one ?? "") === withoutWhiteSpace(other ?? "");
 }
 
-/** The metadata block of an item and the text beside it, in the stored HTML and in
- *  each plain copy that is filled. This is the one check before a new text or
- *  status: what this connector did not write is not written over. So each of them
- *  holds exactly the block of the stored HTML, once, and beside it the same text,
- *  white space aside; anything else is refused. An empty copy holds nothing that
- *  could be lost; whether it is filled after the write is asked there. */
-function readWrittenItem(raw: PlaneWorkItem): { block: WrittenBlock; texts: string[] } {
+function blockConflict(raw: PlaneWorkItem): PlaneWorkStoreError {
+  return new PlaneWorkStoreError(
+    "conflict",
+    `the status block in the text of work item ${raw.id} is missing or not as this connector wrote it; nothing was changed`,
+  );
+}
+
+/** The metadata block in the stored HTML and the text `beside` it, when the text of
+ *  that HTML holds exactly this block, once. Refused otherwise, also when there is
+ *  nothing to write: a second block could be the one whose status is read. */
+function readWrittenBlock(raw: PlaneWorkItem): WrittenBlock & { beside: string } {
   const block = findWrittenBlock(raw.description_html);
-  const filled = PLAIN_COPIES.map((name) => storedText(raw, name) ?? "").filter((copy) => copy.trim());
-  const read = [stripHtmlToText(raw.description_html), ...filled];
-  const texts = read.flatMap((text) => (block && textBesideBlock(text, block)) ?? []);
-  if (!block || texts.length < read.length) {
-    throw new PlaneWorkStoreError(
-      "conflict",
-      `the status block in the text of work item ${raw.id} is missing or not as this connector wrote it; nothing was changed`,
-    );
-  }
-  if (!texts.every((text) => isSameText(text, texts[0]))) throw copyConflict(raw);
-  return { block, texts };
+  const beside = block && textBesideBlock(stripHtmlToText(raw.description_html), block);
+  if (!block || beside === null) throw blockConflict(raw);
+  return { ...block, beside };
+}
+
+/** Asked only when a new text or status is going to be written: what this connector
+ *  did not write is not written over. So each plain copy that is filled holds
+ *  exactly the block of the stored HTML too, once, and beside it the same text,
+ *  white space aside. An empty copy holds nothing that could be lost; whether it is
+ *  filled after the write is asked there. */
+function assertCopiesCanBeReplaced(raw: PlaneWorkItem, stored: WrittenBlock & { beside: string }): void {
+  const texts = PLAIN_COPIES.map((name) => storedText(raw, name) ?? "")
+    .filter((copy) => copy.trim())
+    .map((copy) => textBesideBlock(copy, stored));
+  if (texts.includes(null)) throw blockConflict(raw);
+  if (!texts.every((text) => isSameText(text, stored.beside))) throw copyConflict(raw);
 }
 
 /** A text in the form it is read back in from the stored HTML, whatever its line breaks. */
@@ -939,29 +948,30 @@ function copyConflict(raw: PlaneWorkItem): PlaneWorkStoreError {
  *  status changes. Plane puts one <div> around several paragraphs and stores a
  *  no-break space as `&nbsp;`, so a new text is sent like that: the answer can then
  *  be compared letter by letter. */
-function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): string | null {
-  const html = raw.description_html ?? "";
-  const { block: found, texts } = readWrittenItem(raw);
-  const status = fields.status ?? found.status;
-  if (status !== found.status && found.status !== "done" && found.status !== "cancelled") {
+function nextDescription(raw: PlaneWorkItem, current: PmWorkItemLocal, fields: PmWorkItemFieldsLocal): string | null {
+  const stored = readWrittenBlock(raw);
+  const status = fields.status ?? stored.status;
+  // Line breaks are sent as Plane keeps them: one "\n" each.
+  const body = fields.body?.replace(/\r\n?/g, "\n").trim();
+  // Compared as text, before any HTML is made: a text that the item holds or a tool
+  // reads already is no change, so bold words, links and all other formatting stay.
+  const isSameBody = body === undefined || [stored.beside, current.body ?? ""].some((text) => asRead(text) === asRead(body));
+  if (isSameBody && status === stored.status) {
+    // Nothing to write. A status is only there already when every tool reads it.
+    if (fields.status !== undefined && current.status !== status) throw blockConflict(raw);
+    return null;
+  }
+  assertCopiesCanBeReplaced(raw, stored);
+  if (status !== stored.status && stored.status !== "done" && stored.status !== "cancelled") {
     throw new PlaneWorkStoreError(
       "conflict",
-      `work item ${raw.id} is not closed (its status is ${found.status}); status todo only opens a closed item again; nothing was changed`,
+      `work item ${raw.id} is not closed (its status is ${stored.status}); status todo only opens a closed item again; nothing was changed`,
     );
   }
-  const block = found.html.replace(`${META_STATUS_LABEL} ${found.status}</p>`, `${META_STATUS_LABEL} ${status}</p>`);
-  let next = html.split(found.html).join(block);
-  if (fields.body !== undefined) {
-    // Line breaks are sent as Plane keeps them: one "\n" each.
-    const text = fields.body.replace(/\r\n?/g, "\n").trim();
-    // Compared as text, before any HTML is made: a text that is read there already is
-    // no change, so bold words, links and all other formatting stay.
-    if (!texts.some((stored) => asRead(stored) === asRead(text))) {
-      const written = text ? `${textToHtml(text).replace(/\u00a0/g, "&nbsp;")}<p></p>` : "";
-      next = `<div>${written}${block}</div>`;
-    }
-  }
-  return next === html ? null : next;
+  const block = stored.html.replace(`${META_STATUS_LABEL} ${stored.status}</p>`, `${META_STATUS_LABEL} ${status}</p>`);
+  if (isSameBody) return (raw.description_html ?? "").split(stored.html).join(block);
+  const text = body ? `${textToHtml(body).replace(/\u00a0/g, "&nbsp;")}<p></p>` : "";
+  return `<div>${text}${block}</div>`;
 }
 
 /** For a call that finds everything there already. Refuses an item with the block
@@ -1019,7 +1029,7 @@ function fieldsPatch(
   }
   const changesText = fields.body !== undefined || fields.status !== undefined;
   if (changesText) {
-    const next = nextDescription(raw, fields);
+    const next = nextDescription(raw, current, fields);
     if (next !== null) body.description_html = next;
   }
   // What is there already is only reported as done when it can be read as well.

@@ -67,16 +67,17 @@ project; an unknown input field is refused:
   there; the status block stays. A `body` that is the text there already is not
   written, so its formatting stays. White space at its start and end is removed.
   `status` can only be `todo`, which opens a closed item again; an item in the
-  backlog, in progress or blocked is refused. A new `body` or `status` is refused,
-  and nothing is written, when the status block is missing, is there twice, was
-  changed by hand, or when one of the plain copies that Plane returns holds another
-  block or another text. The title and the dates can still be changed then. Dependencies,
+  backlog, in progress or blocked is refused. A `body` or `status` is refused,
+  and nothing is written, when the status block is missing, is there twice or was
+  changed by hand. A new one is also refused when one of the plain copies that Plane
+  returns holds another block or another text, or the block without its line breaks. The title and the dates can still be changed then. Dependencies,
   assignees and comments are not changed. A date cannot be removed. A `title` or
   `body` that holds one of the marks this connector uses itself, those of the
   trigger items included, is refused. No field to change, a day that does not exist
   and a due date before the start date are refused. A call whose values are already
   in place writes nothing (`updated: false`); it is refused when one of the
-  plain copies that Plane returns is empty or holds another text. After a write the item is read back,
+  plain copies that Plane returns is empty or holds another text, white space aside,
+  or when a named status is not the one that the tools read. After a write the item is read back,
   and its description is compared letter by letter. Of a plain copy that Plane made
   anew, the text (white space aside) and the status block are compared. When it is not the same, the
   answer is an error which says that the change was saved but the description could

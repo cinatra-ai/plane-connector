@@ -2133,7 +2133,6 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       ...(first !== undefined && { description_stripped: copyText(words, status) }),
       ...(second !== undefined && { description: copyText(words, status) }),
     });
-    const refusal = expected === "text differs" ? COPY_DIFFERS : NOT_THE_BLOCK;
     const cases: Array<[Record<string, string>, string, string, Array<Record<string, unknown>>]> = [
       [{ body: FORMATTED_TEXT }, FORMATTED_TEXT, "done", []],
       [{ body: ` ${FORMATTED_TEXT.replace("at home", "at\u00a0home")}\r\n` }, FORMATTED_TEXT, "done", []],
@@ -2153,7 +2152,9 @@ describe("plane_work_item_update (cinatra#6285)", () => {
         expect([fields, value.updated ?? value.error]).toEqual([fields, sent.length > 0]);
         expect(writes.map((w) => w.body)).toEqual(sent);
       } else {
-        expect([fields, value.error]).toEqual([fields, refusal]);
+        // The block is asked for to the letter only when the description is written.
+        const writesText = sent.some((body) => "description_html" in body);
+        expect([fields, value.error]).toEqual([fields, expected === "block differs" && writesText ? NOT_THE_BLOCK : COPY_DIFFERS]);
         expect(writes).toEqual([]);
         expect(items[0]).toMatchObject({ description_html: html });
       }
@@ -2173,6 +2174,52 @@ describe("plane_work_item_update (cinatra#6285)", () => {
       expect(writes).toEqual([]);
     }
   });
+
+  // A build of Plane can return a plain copy without its line breaks. The block does not
+  // stand there as it is built, but nothing has to be written.
+  const FLAT: Array<[string, (text: string) => string, boolean]> = [
+    ["blanks for line breaks", (text) => text.replace(/\n/g, " "), true],
+    ["one blank for several line breaks", (text) => text.replace(/\n+/g, " "), true],
+    ["nothing for line breaks", (text) => text.replace(/\n/g, ""), false],
+  ];
+  it.each(FLAT.flatMap(([what, flat, readable]) => (["description_stripped", "description", "both"] as const).map((copy) => [what, copy, flat, readable] as const)))(
+    "a plain copy with %s (%s): what is there already is no change, a new text or status is refused (cinatra#7957)",
+    async (_what, copy, flat, readable) => {
+      const copies = (status: string) => {
+        const text = flat(copyText(FORMATTED_TEXT, status));
+        return { ...(copy !== "description" && { description_stripped: text }), ...(copy !== "description_stripped" && { description: text }) };
+      };
+      const html = (status: string) => `${FORMATTED}<p></p>${block(status)}</div>`;
+      const writes = statefulPlane(holding(html("todo"), copies("todo")));
+      const read = (await update({ naturalKey: KEY, title: "Build the thing" })).value.item;
+      expect(read.status).toBe(readable ? "todo" : "backlog");
+      for (const fields of [{ body: FORMATTED_TEXT }, { body: read.body }, { title: "Build the thing" }, { dueDate: "2026-07-12" }, { body: FORMATTED_TEXT, title: "Build the thing", dueDate: "2026-07-12" }]) {
+        const { value } = await update({ naturalKey: KEY, ...fields });
+        expect([fields, value.updated ?? value.error]).toEqual([fields, false]);
+      }
+      // A status that the tools read as another one is not reported as there.
+      for (const fields of [{ status: "todo" }, { status: "todo", body: FORMATTED_TEXT }, { status: "todo", body: read.body, title: "Build the thing" }]) {
+        const { value } = await update({ naturalKey: KEY, ...fields });
+        expect([fields, value.updated ?? value.error]).toEqual([fields, readable ? false : NOT_THE_BLOCK]);
+        if (readable) expect(value.item.status).toBe("todo");
+      }
+      expect(writes).toEqual([]);
+      const items = holding(html("done"), copies("done"));
+      const closed = statefulPlane(items);
+      for (const fields of [{ body: "New" }, { body: "" }, { status: "todo" }, { status: "todo", body: FORMATTED_TEXT }]) {
+        expect([fields, (await update({ naturalKey: KEY, ...fields })).value.error]).toEqual([fields, NOT_THE_BLOCK]);
+      }
+      expect(closed).toEqual([]);
+      expect(items[0]).toMatchObject({ description_html: html("done") });
+      // The same words with another text or block in the copy are still refused.
+      for (const other of [flat(copyText("Another", "todo")), flat(copyText(FORMATTED_TEXT, "todo")).replace("proj1/plan", "proj1/other")]) {
+        const differs = statefulPlane(holding(html("todo"), { ...copies("todo"), [copy === "description" ? copy : "description_stripped"]: other }));
+        expect((await update({ naturalKey: KEY, body: FORMATTED_TEXT })).value.error).toEqual(COPY_DIFFERS);
+        expect((await update({ naturalKey: KEY, status: "todo" })).value.error).toEqual(readable ? COPY_DIFFERS : NOT_THE_BLOCK);
+        expect(differs).toEqual([]);
+      }
+    },
+  );
 
   it.each(["\r", "\r\n"])("a stored text with the line break %j keeps its formatting when it is sent back (cinatra#7957)", async (end) => {
     const writes = statefulPlane(holding(`<div><p><strong>Do the build</strong>${end}</p><p>at home</p><p></p>${DONE}</div>`));
