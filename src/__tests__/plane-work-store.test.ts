@@ -1844,6 +1844,8 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
     `<p>[cinatra-work-store]</p><p>status: ${status}</p><p>deps:${deps}</p><p>[/cinatra-work-store]</p>`;
   const RICH = '<div><p class="x"><strong>Do the build</strong></p><p></p>';
   const closed = (over: Record<string, unknown> = {}) => storedItem({ description_html: `${RICH}${block()}</div>`, ...over });
+  const plain = (text: string, status: string, gap: string) =>
+    [text, "[cinatra-work-store]", `status: ${status}`, "deps: proj1/plan", "[/cinatra-work-store]"].join(gap);
   const direct = (fields: Record<string, unknown>) => planeWorkStore.updateWorkItemFields({ id: "wi-9", naturalKey: KEY, fields });
   const sentBy = async (item: Record<string, unknown>, fields: Record<string, unknown>) => {
     const writes = statefulPlane([item]);
@@ -1915,12 +1917,23 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
     expect(writes.map((w) => w.body.description_html)).toEqual([paragraphs("todo")]);
   });
 
-  it("a text is there already with a line break that carries an attribute, and as the tools show it", async () => {
-    const stored = () => storedItem({ description_html: `<div><p>a<br class="x">b<br/>c</p>${block()}</div>` });
-    for (const body of ["a\nb\nc", "ab\nc"]) {
-      expect(await sentBy(stored(), { body })).toMatchObject({ sent: [], value: { updated: false, item: { body: "ab\nc" } } });
+  // Breaks if the kinds of white space that make no difference are asked one by one:
+  // the new text would take the bold words away.
+  it.each(["a\u00a0b\n\nc", "a b\n\nc", "a b\n\n\n\nc", "a\u00a0b  \n\u00a0\nc\u00a0"])("the text %j is there already, whatever its white space is", async (body) => {
+    for (const space of ["&nbsp;", "\u00a0", " "]) {
+      const html = `<div><p><strong>a${space}b</strong></p><p></p><p></p><p>c</p>${block()}</div>`;
+      expect(await sentBy(storedItem({ description_html: html }), { body })).toMatchObject({ sent: [], value: { updated: false } });
     }
-    expect((await sentBy(stored(), { body: "abc" })).sent).toEqual([{ description_html: `<div><p>abc</p><p></p>${block()}</div>` }]);
+  });
+
+  it.each(["a b c", "a b\nc", "ab\n\nc", "a  b\n\nc", "a b\n\n c"])("the text %j is another one", async (body) => {
+    const html = `<div><p>a b</p><p></p><p>c</p>${block()}</div>`;
+    expect((await sentBy(storedItem({ description_html: html }), { body })).sent).toHaveLength(1);
+  });
+
+  it("text on both sides of the block is there already as the tools show it", async () => {
+    const html = `<div><p><strong>a</strong></p>${block()}<p>b</p></div>`;
+    expect(await sentBy(storedItem({ description_html: html }), { body: "a\n\nb" })).toMatchObject({ sent: [], value: { updated: false, item: { body: "a\n\nb" } } });
   });
 
   it("a description that Plane returns in a form that is no text is left aside", async () => {
@@ -1938,16 +1951,6 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
     const { sent, value } = await sentBy(storedItem({ description_html: `${RICH}${block("todo")}</div>` }), fields);
     expect(sent).toEqual([]);
     expect(value).toMatchObject({ updated: false, item: { body: "Do the build", status: "todo" } });
-  });
-
-  // Breaks if a text is compared with its empty lines folded only.
-  it("one more empty line is a change, and the text as the tools read it is none", async () => {
-    const writes = statefulPlane([storedItem({ description_html: `<div><p>a</p><p></p><p>b</p><p></p>${block()}</div>` })]);
-    expect((await update({ naturalKey: KEY, body: "a\n\n\nb" })).value.updated).toBe(true);
-    expect(writes.map((w) => w.body)).toEqual([
-      { description_html: `<div><p>a</p><p></p><p></p><p>b</p><p></p>${block()}</div>` },
-    ]);
-    for (const body of ["a\n\n\nb", "a\n\nb"]) expect((await update({ naturalKey: KEY, body })).value.updated).toBe(false);
   });
 
   it.each(["backlog", "in_progress", "blocked"])("todo is refused for an item in %s, also beside a new text, with no write", async (status) => {
@@ -1971,9 +1974,14 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
     ["has a formatted status", `${RICH}${block("<b>done</b>")}</div>`],
     ["is there twice", `${RICH}${block()}${block()}</div>`],
     ["is there a second time with a formatted mark", `${RICH}${block()}${block().replaceAll("cinatra-", "<b>cinatra</b>-")}</div>`],
+    ["has the label of a status in a key", `${RICH}${block("done", " proj1/plan|status: blocked")}</div>`],
+    ["has a label in capitals in a key", `${RICH}${block("done", " proj1/plan|x/STATUS:y")}</div>`],
+    ["has the label of the dependencies in a key", `${RICH}${block("done", " proj1/plan|deps:y")}</div>`],
+    ["has an empty key", `${RICH}${block("done", " proj1/plan||proj1/x")}</div>`],
     ["is only in the plain copy", null],
   ])("a text and a status are refused when the status block %s, and a title and a date are not", async (_what, html) => {
-    const item = storedItem({ description_html: html, ...(html === null ? { description_stripped: "x" } : {}) });
+    const item = storedItem({ description_html: html, ...(html === null ? { description_stripped: plain("Do the build", "done", "\n") } : {}) });
+    if (html === null) expect((await sentBy(item, { title: "New" })).value.item).toMatchObject({ body: "Do the build", status: "done" });
     for (const fields of [{ body: "Text" }, { body: "Do the build" }, { status: "todo" }]) {
       const { sent, value } = await sentBy(item, fields);
       expect(value.error).toEqual({
@@ -2019,9 +2027,6 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
   });
 
   describe("when Plane returns a plain copy of the text", () => {
-    const plain = (text: string, status: string, gap: string) =>
-      [text, "[cinatra-work-store]", `status: ${status}`, "deps: proj1/plan", "[/cinatra-work-store]"].join(gap);
-
     it.each(["description_stripped", "description"].flatMap((name) => ["\n", " "].map((gap) => [name, gap])))(
       "%s with the lines joined by %j is made anew by Plane and confirmed",
       async (name, gap) => {
@@ -2048,7 +2053,7 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
 
     it("one whose status cannot be read is refused with no write", async () => {
       const copy = plain("Do the build", "done", "");
-      for (const fields of [{ body: "Text" }, { status: "todo" }]) {
+      for (const fields of [{ body: "Text" }, { body: "Do the build", title: "New" }, { status: "todo" }]) {
         const { sent, value } = await sentBy(closed({ description_stripped: copy }), fields);
         expect(value.error).toEqual({
           code: "conflict",
@@ -2056,6 +2061,22 @@ describe("plane_work_item_update: the text, and opening an item again (cinatra#7
         });
         expect(sent).toEqual([]);
       }
+    });
+
+    // Two readings of one text: neither is taken for the right one.
+    it("one that joins the lines of the text is refused for a text, and a closed item is still opened", async () => {
+      const item = closed({ description_html: `<div><p>a</p><p>b</p>${block()}</div>`, description_stripped: plain("a b", "done", " ") });
+      for (const body of ["a b", "a\nb", "Text"]) {
+        const { sent, value } = await sentBy(item, { body });
+        expect(value.error).toEqual({
+          code: "conflict",
+          message: "a plain copy of the text of work item wi-9 holds another text than the item; nothing was changed",
+        });
+        expect(sent).toEqual([]);
+      }
+      const writes = statefulPlane([item], { stores: () => ({ description_stripped: plain("a b", "todo", " ") }) });
+      expect((await update({ naturalKey: KEY, status: "todo" })).value).toMatchObject({ updated: true, item: { status: "todo" } });
+      expect(writes.map((w) => w.body)).toEqual([{ description_html: `<div><p>a</p><p>b</p>${block("todo")}</div>` }]);
     });
 
     it("one that still holds the old text after the write is write_verification", async () => {

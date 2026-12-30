@@ -67,13 +67,15 @@ project; an unknown input field is refused:
   reserves. It is refused when the stored title holds words behind its key
   marker or another such mark.
   A new `body` replaces the whole text of the item, also what a person wrote
-  there. A text that is there already is not written again, so its formatting
-  stays. White space at its start and end is removed, and it may not hold a mark
-  this connector reserves. `status` can only be `todo`, which opens a done or
-  cancelled item again; an item in the backlog, in progress or blocked is
+  there. A text that the tools already show is not written again, so its
+  formatting stays; spaces at line ends and more than one empty line alone make
+  no difference. White space at its start and end is removed, and it may not hold
+  a mark this connector reserves. `status` can only be `todo`, which opens a done
+  or cancelled item again; an item in the backlog, in progress or blocked is
   refused. Both are refused when the status block in the text no longer has the
-  form this connector writes, or when a plain copy that Plane returns holds
-  another text.
+  form this connector writes, when its status or dependencies are read in another
+  way, or when a plain copy that Plane returns holds another text. A `body` is
+  also refused when such a copy has other line breaks than the text.
   A call whose values are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.

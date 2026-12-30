@@ -199,13 +199,6 @@ type PlaneWorkItem = {
 // (its sentinels are plain text inside <p>/<div>, so tag-stripping recovers them).
 // Deterministic + total.
 function stripHtmlToText(html: string | null | undefined): string {
-  return htmlText(html)
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-/** The text of the HTML with every space and line break it holds. */
-function htmlText(html: string | null | undefined): string {
   if (!html) return "";
   // Block-level tags -> a newline (so paragraph structure survives the strip).
   let text = html.replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?\s*>/gi, "\n");
@@ -229,7 +222,10 @@ function htmlText(html: string | null | undefined): string {
     // amp-first pass would turn it back into "<". Amp-last makes textToHtml ->
     // stripHtmlToText a faithful round-trip for `&`, `<`, `>` AND for entity-like
     // literal text a caller may have typed.
-    .replace(/&amp;/gi, "&");
+    .replace(/&amp;/gi, "&")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 /** Recover the connector's plain-text description. Prefer a NON-EMPTY
  *  provider-plain field (some Plane builds still emit `description_stripped` /
@@ -812,7 +808,7 @@ function checkedNewBody(value: string): string {
  *  connector writes them or as Plane's editor writes them back. */
 const P = '<p(?: class="editor-paragraph-block")?>';
 const STORED_BLOCK = new RegExp(
-  `${P}\\[cinatra-work-store\\]</p>${P}status: (backlog|todo|in_progress|blocked|done|cancelled)</p>${P}deps:[^<]*</p>${P}\\[/cinatra-work-store\\]</p>`,
+  `${P}\\[cinatra-work-store\\]</p>${P}status: (backlog|todo|in_progress|blocked|done|cancelled)</p>${P}deps:([^<]*)</p>${P}\\[/cinatra-work-store\\]</p>`,
 );
 
 const PLAIN_COPIES = ["description_stripped", "description"] as const;
@@ -823,38 +819,49 @@ function plainCopiesHold(raw: PlaneWorkItem, html: string): boolean {
   const bare = (text: string) => text.replace(/\s+/g, "");
   return PLAIN_COPIES.every((name) => {
     const copy: unknown = raw[name];
-    return typeof copy !== "string" || !copy.trim() || bare(copy) === bare(htmlText(html));
+    return typeof copy !== "string" || !copy.trim() || bare(copy) === bare(stripHtmlToText(html));
   });
+}
+
+/** A text as it is compared: a no-break space is a space, and spaces at line ends
+ *  and more than one empty line do not count, as the tools do not show them. */
+function comparableText(text: string): string {
+  const lines = text.replace(/\u00a0/g, " ").split("\n");
+  return lines.map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** The new `description_html` for a new body or the status `todo`, or null when
  *  both are there already. The metadata block is taken over to the letter, but for
- *  the word of the status. Refused, before any write: a block that does not stand
- *  there once and in its own paragraphs, a status that the tools read in another way
- *  than the block has it, a plain copy with another text, and `todo` for an item
- *  that is not closed. */
+ *  the word of the status. Nothing is guessed. Refused, before any write: a block
+ *  that does not stand there once and in its own paragraphs or whose status or
+ *  dependencies the tools read in another way, a plain copy with another text, and
+ *  `todo` for an item that is not closed. */
 function nextDescription(raw: PlaneWorkItem, current: PmWorkItemLocal, fields: PmWorkItemFieldsLocal): string | null {
   const refused = (why: string) => new PlaneWorkStoreError("conflict", `${why}; nothing was changed`);
+  const otherCopy = () => refused(`a plain copy of the text of work item ${raw.id} holds another text than the item`);
   const html = raw.description_html ?? "";
-  const [block, status] = STORED_BLOCK.exec(html) ?? [];
+  const text = stripHtmlToText(html);
+  const [block, status, deps = ""] = STORED_BLOCK.exec(html) ?? [];
   // Asked of the text too: formatting inside a mark hides it in the HTML.
-  const standsOnce = [META_OPEN, META_CLOSE].every((mark) => [html, htmlText(html)].every((text) => text.split(mark).length === 2));
-  if (block === undefined || !standsOnce) {
+  const standsOnce = [META_OPEN, META_CLOSE].every((mark) => [html, text].every((held) => held.split(mark).length === 2));
+  // The keys obey the rule of the tools and are all of them read back.
+  const keys = current.dependsOn ?? [];
+  const holdsKeys = keys.every(keyFitsMetaBlock) && keys.join("|") === stripHtmlToText(deps);
+  if (block !== undefined && standsOnce && !plainCopiesHold(raw, html)) throw otherCopy();
+  if (block === undefined || !standsOnce || !holdsKeys) {
     throw refused(`the status block in the text of work item ${raw.id} is missing or not as this connector wrote it`);
   }
-  if (!plainCopiesHold(raw, html)) {
-    throw refused(`a plain copy of the text of work item ${raw.id} holds another text than the item`);
-  }
-  const spaces = (text: string) => text.replace(/\u00a0/g, " ").trim();
-  const { body } = fields;
-  // A line break may carry an attribute, which the tools do not read as one.
-  const beside = htmlText(html.replace(block, "").replace(/<br\s[^<>]*>/gi, "<br>"));
-  // Compared as text, so bold words, links and other formatting of a text that is
-  // there already stay. What the tools read counts too: it folds empty lines.
-  const isNewBody =
-    body !== undefined && body !== (current.body ?? "") && spaces(body) !== spaces(beside);
-  if ((isNewBody || fields.status !== undefined) && current.status !== status) {
+  if (current.status !== status) {
     throw refused(`the status of work item ${raw.id} is read as ${current.status}, but its status block says ${status}`);
+  }
+  const { body } = fields;
+  let isNewBody = false;
+  if (body !== undefined) {
+    // Compared as the text the tools show, so bold words, links and other formatting
+    // of a text that is there already stay.
+    const shown = comparableText(current.body ?? "");
+    if (shown !== comparableText(stripMetaBlock(text))) throw otherCopy();
+    isNewBody = comparableText(body) !== shown;
   }
   const opens = fields.status !== undefined && status !== fields.status;
   if (opens && status !== "done" && status !== "cancelled") {
@@ -865,8 +872,8 @@ function nextDescription(raw: PlaneWorkItem, current: PmWorkItemLocal, fields: P
   if (!isNewBody) return html.split(block).join(nextBlock);
   // Plane puts one <div> around several paragraphs and stores a no-break space as
   // `&nbsp;`. Sent like that, what it stores can be compared letter by letter.
-  const text = body ? `${textToHtml(body).replace(/\u00a0/g, "&nbsp;")}<p></p>` : "";
-  return `<div>${text}${nextBlock}</div>`;
+  const sent = body ? `${textToHtml(body).replace(/\u00a0/g, "&nbsp;")}<p></p>` : "";
+  return `<div>${sent}${nextBlock}</div>`;
 }
 
 /** The write body that changes `raw` to the named fields, holding only the
