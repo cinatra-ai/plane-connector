@@ -55,8 +55,8 @@ const connectSchema = z.object({
 });
 
 /**
- * Connect (or update) the Plane instance from the setup form: validate the
- * input, ask Plane with exactly these values, encrypt the PAT via the host
+ * Connect (or update) the Plane instance from the setup form: compare the settings
+ * it was opened with, validate the input, ask Plane with exactly these values, encrypt the PAT via the host
  * secretsCodec, and persist the instance config through the already-wired
  * saveInstanceConfig. When Plane does not answer, or the stored settings changed
  * since the form was opened or while Plane was asked, nothing is stored. On update, a
@@ -67,6 +67,12 @@ const connectSchema = z.object({
 export async function connectPlaneAction(formData: FormData): Promise<void> {
   await requireExtensionAction(PACKAGE_ID, "manage");
 
+  const deps = getPlaneDeps();
+  const existing = await deps.loadInstanceConfig();
+  // The form shows the settings it was opened with. With others stored by now, or
+  // without the mark, none of its values are used, nor judged.
+  if (formData.get("openedWith") !== settingsMark(existing)) throw new Error(CHANGED_MEANWHILE);
+
   const rawToken = formData.get("apiToken");
   const input = connectSchema.parse({
     baseUrl: String(formData.get("baseUrl") ?? ""),
@@ -75,11 +81,6 @@ export async function connectPlaneAction(formData: FormData): Promise<void> {
     apiToken: typeof rawToken === "string" ? rawToken : undefined,
   });
 
-  const deps = getPlaneDeps();
-  const existing = await deps.loadInstanceConfig();
-  // The form shows the settings it was opened with. With others stored by now, or
-  // without the mark, none of its values are used.
-  if (formData.get("openedWith") !== settingsMark(existing)) throw new Error(CHANGED_MEANWHILE);
   // Preserve an existing instance's id so a reused PAT envelope's AAD matches.
   const instanceId = existing?.instanceId ?? DEFAULT_INSTANCE_ID;
 

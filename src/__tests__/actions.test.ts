@@ -518,8 +518,9 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     const decryptSecret = vi.fn(() => "stored-token");
     const { deps, saved } = makeDeps({ decryptSecret, loadInstanceConfig: async () => stored });
     registerPlaneConnector(deps);
-    for (const apiToken of ["", "entered-token"]) {
-      const form = entered({ projectId: "p-2", apiToken, openedWith: mark ?? "" });
+    // Also values that no form can be saved with: they belong to the older settings.
+    for (const fields of [{ apiToken: "" }, { apiToken: "entered-token" }, { projectId: " " }, { baseUrl: "no address" }]) {
+      const form = entered({ projectId: "p-2", ...fields, openedWith: mark ?? "" });
       if (mark === null) form.delete("openedWith");
       await expect(connectPlaneAction(form)).rejects.toThrow(CHANGED);
     }

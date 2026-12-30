@@ -119,22 +119,34 @@ describe("PlaneConnectorSetupImpl — tab presence + order (Help always LAST)", 
 });
 
 describe("PlaneConnectorSetupImpl — the settings that the form was opened with", () => {
-  /** The hidden field of the form on a page with these settings. */
-  async function mark(load: PlaneConnectorHostDeps["loadInstanceConfig"]) {
+  /** The form that is saved, on a page with these settings: its key and its hidden field. */
+  async function form(load: PlaneConnectorHostDeps["loadInstanceConfig"]) {
     registerPlaneConnector({ ...buildDeps(null), loadInstanceConfig: load });
     const root = (await PlaneConnectorSetupImpl()) as React.ReactElement<Record<string, unknown>>;
     const panel = findAllOfType(root, TabsContent)[0].props as Record<string, unknown>;
     const inner = panel.children as React.ReactElement<Record<string, unknown>>;
     const rendered = (inner.type as (props: Record<string, unknown>) => React.ReactElement)(inner.props);
-    const fields = findAllOfType(rendered, Input).map((field) => field.props as Record<string, unknown>);
-    return fields.filter((field) => field.name === "openedWith");
+    const forms = findAllOfType(rendered, "form").filter((el) => (el.props as Record<string, unknown>).action === connectPlaneAction);
+    expect(forms).toHaveLength(1);
+    const fields = findAllOfType(forms[0], Input).map((field) => field.props as Record<string, unknown>);
+    return { key: forms[0].key, marks: fields.filter((field) => field.name === "openedWith") };
   }
 
   // Breaks if the form shows some settings and carries the mark of others.
   it("the form carries when they were saved, and nothing when none are saved or readable", async () => {
-    expect(await mark(async () => INSTANCE)).toEqual([{ type: "hidden", name: "openedWith", value: INSTANCE.updatedAt }]);
-    expect(await mark(async () => null)).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
-    expect(await mark(async () => Promise.reject(new Error("no database")))).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
+    expect((await form(async () => INSTANCE)).marks).toEqual([{ type: "hidden", name: "openedWith", value: INSTANCE.updatedAt }]);
+    expect((await form(async () => null)).marks).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
+    expect((await form(async () => Promise.reject(new Error("no database")))).marks).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
+  });
+
+  // React keeps typed text in a form that keeps its key, and renews the hidden field.
+  // Breaks if a refresh puts the mark of newer settings beside text typed over older ones.
+  it("the form starts anew when other settings are stored, and only then", async () => {
+    const { key } = await form(async () => INSTANCE);
+    expect((await form(async () => ({ ...INSTANCE }))).key).toBe(key);
+    // Saved again with the same values: the mark is another one, so the form is too.
+    expect((await form(async () => ({ ...INSTANCE, updatedAt: "2026-06-20T00:00:00.000Z" }))).key).not.toBe(key);
+    expect((await form(async () => null)).key).not.toBe(key);
   });
 });
 
@@ -202,7 +214,7 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
     // projectId, apiToken — and reflect the persisted instance's saved
     // values via `defaultValue` (uncontrolled inputs; this is what actually
     // survives a re-render, not just text appearing anywhere on the page).
-    const inputs = findAllOfType(rendered, Input);
+    const inputs = findAllOfType(forms[0], Input);
     const byName = new Map(
       inputs.map((el) => [
         (el.props as Record<string, unknown>).name as string,

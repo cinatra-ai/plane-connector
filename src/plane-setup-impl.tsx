@@ -109,7 +109,9 @@ function SetupTabContent({
           </p>
         )}
 
-        <form action={connectPlaneAction} className="flex flex-col gap-4">
+        {/* The key: with other settings on a refreshed page the form starts anew, so that
+            its mark never stands beside values typed over older ones. */}
+        <form key={settingsMark(instance)} action={connectPlaneAction} className="flex flex-col gap-4">
           <Input type="hidden" name="openedWith" value={settingsMark(instance)} />
           <div className="flex flex-col gap-1.5">
             <label
