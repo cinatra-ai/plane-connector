@@ -1795,6 +1795,10 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["a bold word before the status", DONE.replace("status: done", "<b>x</b>status: done")],
     ["a word before the dependencies", DONE.replace("deps: ", "x deps: ")],
     ["a line of a person between its marks", DONE.replace("<p>deps", "<p>by hand</p><p>deps")],
+    ["a line of a person behind its dependencies", DONE.replace("<p>[/", "<p>by hand</p><p>[/")],
+    ["a line of a person behind an empty list of dependencies", DONE.replace(" proj1/plan", " ").replace("<p>[/", "<p>by hand</p><p>[/")],
+    ["a space in one of two dependencies", DONE.replace("proj1/plan", "proj1/plan|proj1/a b")],
+    ["a dependency that begins with a sign", DONE.replace("proj1/plan", "/plan")],
     ["paragraphs of both forms", DONE.replace("<p>status", `${EDITED}status`)],
     ["a second, partly bold block with the same status and other dependencies",
       `${DONE}${DONE.replace("proj1/plan", "proj1/other").replace(/cinatra-work-store/g, "<b>cinatra-work-store</b>")}`],
@@ -1828,6 +1832,14 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const writes = statefulPlane(holding(`<p>see ${mark}</p>${DONE}`, { description_stripped: copy }));
     for (const fields of [{ body: "New" }, { status: "todo" }]) expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual(NOT_THE_BLOCK);
     expect(writes).toEqual([]);
+  });
+
+  it.each(["proj1/plan|proj2/b.c_d:e-f|9", "A"])("a block with the dependencies %s is taken over whole (cinatra#7957)", async (list) => {
+    const held = (status: string) => block(status).replace("proj1/plan", list);
+    const writes = statefulPlane(holding(`<div><p>Old</p><p></p>${held("done")}</div>`));
+    const { value } = await update({ naturalKey: KEY, title: "7", body: "New", status: "todo" });
+    expect(writes.map((w) => w.body.description_html)).toEqual([`<div><p>New</p><p></p>${held("todo")}</div>`]);
+    expect(value).toMatchObject({ updated: true, item: { title: "7", status: "todo", dependsOn: list.split("|") } });
   });
 
   it.each([["<p>", " "], [EDITED, " "], ["<p>", ""], [EDITED, ""]])(
@@ -1901,6 +1913,40 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect((await update({ naturalKey: KEY, status: "todo" })).value).toMatchObject({ updated: true, item: { status: "todo" } });
   });
 
+  // Breaks if the text of the copy that every tool reads is not looked at.
+  it.each(["description_stripped", "description"])("a plain copy (%s) that does not hold the new text is not confirmed, also when the call is repeated (cinatra#7957)", async (copy) => {
+    const copyOf = (body: string, status = "done") => `${body}\n\n[cinatra-work-store]\nstatus: ${status}\ndeps: proj1/plan\n[/cinatra-work-store]`;
+    const html = `<p>Old</p><p></p>${DONE}`;
+    for (const now of [copyOf("Old"), copyOf(""), copyOf("New one")]) {
+      const writes = statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: now } });
+      expect((await update({ naturalKey: KEY, body: "New" })).value.error).toEqual(NOT_CONFIRMED);
+      expect((await update({ naturalKey: KEY, body: "New" })).value.error).toEqual({
+        code: "conflict",
+        message: "work item wi-9 holds this text already, but the plain copy of it that is read holds another one; nothing was changed",
+      });
+      expect(writes).toHaveLength(1);
+    }
+    // Opening the item again must leave the text that is read as it was.
+    statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: copyOf("Ol", "todo") } });
+    expect((await update({ naturalKey: KEY, status: "todo" })).value.error).toEqual(NOT_CONFIRMED);
+    // The same words with other line breaks are the same text, now and when repeated.
+    const writes = statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: copyOf("New <1> & 2") } });
+    expect((await update({ naturalKey: KEY, body: "New\n\n\n<1>\u00a0& 2" })).value.updated).toBe(true);
+    expect((await update({ naturalKey: KEY, body: "New\n\n\n<1>\u00a0& 2" })).value.updated).toBe(false);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("a plain copy that is no text is read by nobody and stops no change (cinatra#7957)", async () => {
+    for (const fields of [{ dueDate: "2026-07-20" }, { title: "New" }, { body: "New" }, { status: "todo" }]) {
+      const document = () => ({ type: "doc" });
+      const writes = statefulPlane(holding(`<p>Old</p><p></p>${DONE}`, { description: document() }), { sets: { description: document() } });
+      expect((await update({ naturalKey: KEY, ...fields })).value.updated).toBe(true);
+      expect(writes).toHaveLength(1);
+    }
+    statefulPlane(holding(`<p>Old</p><p></p>${DONE}`, { description: "Old" }), { sets: { description: { type: "doc" } } });
+    expect((await update({ naturalKey: KEY, dueDate: "2026-07-20" })).value.error).toEqual(NOT_CONFIRMED);
+  });
+
   it("a title Plane does not persist is write_verification (cinatra#7957)", async () => {
     statefulPlane([storedItem()], { drop: "name" });
     expect((await update({ naturalKey: KEY, title: "New" })).value.error).toEqual({
@@ -1909,7 +1955,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     });
   });
 
-  it.each(["", " ", "\u200b", " \u200b\u00a0", "...", "\u2014"])("a new title without a letter or digit (%j) is refused with no Plane call (cinatra#7957)", async (title) => {
+  it.each(["", " ", "\u200b", " \u200b\u00a0", "...", "\u2014", "\u00bd", "\u00b2", "\u2167"])("a new title without a letter or digit (%j) is refused with no Plane call (cinatra#7957)", async (title) => {
     statefulPlane([storedItem()]);
     expect((await update({ naturalKey: KEY, title })).value.error).toEqual({ code: "validation", message: "title: expected at least one letter or digit" });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1931,6 +1977,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["the marker of a trigger item", `Build [cinatra:run-1] ${MARKER}`],
     ["nothing but the marker", MARKER],
     ["no letter or digit before the marker", `\u200b ${MARKER}`],
+    ["a fraction only before the marker", `\u00bd ${MARKER}`],
     ["signs only before the marker", `... ${MARKER}`],
     ["a space and the marker", ` ${MARKER}`],
   ])("a new title is refused on an item whose stored title has %s, with no write (cinatra#7957)", async (_what, name) => {

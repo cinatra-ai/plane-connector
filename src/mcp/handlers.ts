@@ -19,6 +19,7 @@ import {
   planeWorkStore,
   PlaneWorkStoreError,
   keyFitsMetaBlock,
+  NATURAL_KEY_FORM,
   textToHtml,
   type PmWorkItemLocal,
 } from "../plane-work-store";
@@ -155,14 +156,11 @@ export async function planeProjectsListHandler(): Promise<PlaneProject[]> {
 // an unknown field is refused. Create never writes over an existing item: it
 // returns that item unchanged. Update changes only the fields it is given.
 
-// A natural key is carried in the Plane title marker `[cinatra-work:<key>]` and
-// joined with `|` in the dependency list, so `]`, `|` and white space are kept
-// out of it.
 const NaturalKey = z
   .string()
   .min(1)
   .max(200)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, "letters, digits and . _ : / - only")
+  .regex(NATURAL_KEY_FORM, "letters, digits and . _ : / - only")
   .refine((key) => key === key.trim() && !/[\r\n]/.test(key), "no leading or trailing white space or line break")
   .refine(keyFitsMetaBlock, "may not contain a metadata label (status:, deps:)");
 
@@ -214,7 +212,7 @@ export const WorkItemUpdateSchema = z
       .string()
       .trim()
       .max(500)
-      .regex(/[\p{L}\p{N}]/u, "expected at least one letter or digit")
+      .regex(/[\p{L}\p{Nd}]/u, "expected at least one letter or digit")
       .optional(),
     body: z.string().max(20000).optional(),
     status: z.enum(["todo"]).optional(),

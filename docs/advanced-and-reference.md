@@ -63,7 +63,7 @@ project; an unknown input field is refused:
   `status`, `startDate` and `dueDate`. A `title` needs a letter or a digit. A new
   one is refused, and nothing is written, when the stored title is not in the form
   this connector writes, for example because a person added words behind the
-  marker. `body` replaces the whole text of the item, also what a person wrote
+  marker, or because it was created with a space at its end. `body` replaces the whole text of the item, also what a person wrote
   there; the status block stays. White space at its start and end is removed.
   `status` can only be `todo`, which opens a closed item again; an item in the
   backlog, in progress or blocked is refused. A new `body` or `status` is refused,
@@ -73,8 +73,10 @@ project; an unknown input field is refused:
   `body` that holds one of the markers this connector uses itself, that of the
   trigger items included, is refused. No field to change, a day that does not exist
   and a due date before the start date are refused. A call whose values are already
-  in place writes nothing (`updated: false`). After a write the item is read back,
-  and its description is compared letter by letter. When it is not the same, the
+  in place writes nothing (`updated: false`); it is refused when Plane's plain copy,
+  which is read first, holds another text. After a write the item is read back,
+  and its description is compared letter by letter. Of a plain copy that Plane made
+  anew, the text (white space aside) and the status block are compared. When it is not the same, the
   answer is an error which says that the change was saved but the description could
   not be confirmed; nothing is written again.
   The object may also be given as `itemJson`, so a flow step without a model can

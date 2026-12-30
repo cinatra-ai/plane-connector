@@ -385,6 +385,11 @@ export function keyFitsMetaBlock(key: string): boolean {
   return !lower.includes(META_DEPS_LABEL) && !lower.includes(META_STATUS_LABEL) && !key.includes("|");
 }
 
+/** The form of a natural key. It is carried in the title marker
+ *  `[cinatra-work:<key>]` and joined with `|` in the dependency list, so `]`, `|`
+ *  and white space are kept out of it. */
+export const NATURAL_KEY_FORM = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+
 /** Parse the deps list from the metadata block (bounded by the `deps:` label to
  *  the next known label or the block end); [] when absent/empty. */
 function parseMetaDeps(blockText: string): string[] {
@@ -793,13 +798,23 @@ function findWrittenBlock(raw: PlaneWorkItem): { html: string; status: PmWorkIte
   const blockText = extractMetaBlockText(read) ?? "";
   const status = parseMetaStatus(blockText);
   if (!status) return null;
-  const text = composeMetaBlock(status, parseMetaDeps(blockText));
+  // The list is read up to the end of the block, so a line of a person behind it is
+  // read as a part of its last key: only whole keys are the connector's own list.
+  const dependsOn = parseMetaDeps(blockText);
+  if (!dependsOn.every((key) => NATURAL_KEY_FORM.test(key) && keyFitsMetaBlock(key))) return null;
+  const text = composeMetaBlock(status, dependsOn);
   // Plane's editor also drops the space at the end of an empty list of dependencies.
   const forms = [text, text.replace(`${META_DEPS_LABEL} \n`, `${META_DEPS_LABEL}\n`)].flatMap((form) =>
     PARAGRAPH_STARTS.map((start) => textToHtml(form).replaceAll("<p>", start)),
   );
   const written = forms.find((form) => isThereOnce(html, form));
   return written ? { html: written, status } : null;
+}
+
+/** Whether two texts are the same but for white space: a plain copy of Plane can
+ *  keep the line breaks in another way. */
+function isSameText(one: string | null | undefined, other: string | null | undefined): boolean {
+  return (one ?? "").replace(/\s+/g, "") === (other ?? "").replace(/\s+/g, "");
 }
 
 /** The new stored HTML for a new text or status `todo`, or null when it is there
@@ -831,7 +846,15 @@ function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): str
     const written = `${text ? `${textToHtml(text).replace(/\u00a0/g, "&nbsp;")}<p></p>` : ""}${block}`;
     next = html === written ? html : `<div>${written}</div>`;
   }
-  return next === html ? null : next;
+  if (next !== html) return next;
+  // Nothing to write, but the tools read a plain copy that holds another text.
+  if (fields.body !== undefined && !isSameText(toWorkItem(raw).body, fields.body)) {
+    throw new PlaneWorkStoreError(
+      "conflict",
+      `work item ${raw.id} holds this text already, but the plain copy of it that is read holds another one; nothing was changed`,
+    );
+  }
+  return null;
 }
 
 /** The write body that changes `raw` to the named fields, holding only the
@@ -865,7 +888,7 @@ function fieldsPatch(
     // a person may have written something that the new title would delete. The
     // marker of a trigger item stays too, or that item is no longer found.
     if (
-      !/[\p{L}\p{N}]/u.test(current.title) ||
+      !/[\p{L}\p{Nd}]/u.test(current.title) ||
       raw.name !== composeTitle(current.title, current.naturalKey) ||
       TOKENS_NO_NEW_TEXT_HOLDS.some((token) => current.title.includes(token))
     ) {
@@ -886,17 +909,25 @@ function fieldsPatch(
 /** Whether Plane holds the description it should after a write: letter by letter
  *  the one that was `sent`, or without one everything it held before, its plain
  *  copies too. Plane makes those anew from a sent text, so then they only must not
- *  be gone or blank, and what every tool reads must be the block that was sent. */
-function isDescriptionConfirmed(before: PlaneWorkItem, after: PlaneWorkItem, sent: unknown): boolean {
-  const same = (one: string | null | undefined, other: string | null | undefined) => (one ?? "") === (other ?? "");
+ *  be gone or blank, and what every tool reads must be the block that was sent and,
+ *  but for white space, the new `body`, or without one the text read before. */
+function isDescriptionConfirmed(
+  before: PlaneWorkItem,
+  after: PlaneWorkItem,
+  sent: unknown,
+  body: string | null | undefined,
+): boolean {
+  // A copy that is no text is not read by any tool either.
+  const textOf = (value: unknown) => (typeof value === "string" ? value : "");
   const copies = ["description_stripped", "description"] as const;
   if (typeof sent !== "string") {
-    return same(after.description_html, before.description_html) && copies.every((copy) => same(after[copy], before[copy]));
+    return ([...copies, "description_html"] as const).every((form) => textOf(after[form]) === textOf(before[form]));
   }
   return (
     after.description_html === sent &&
-    copies.every((copy) => !before[copy]?.trim() || Boolean(after[copy]?.trim())) &&
-    findWrittenBlock(after) !== null
+    copies.every((copy) => !textOf(before[copy]).trim() || textOf(after[copy]).trim() !== "") &&
+    findWrittenBlock(after) !== null &&
+    isSameText(toWorkItem(after).body, body ?? toWorkItem(before).body)
   );
 }
 
@@ -1073,7 +1104,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
         `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
       );
     }
-    if (!isDescriptionConfirmed(raw, back, patch.description_html)) {
+    if (!isDescriptionConfirmed(raw, back, patch.description_html, fields.body)) {
       throw new PlaneWorkStoreError(
         "write_verification",
         `the change of work item ${input.id} was saved, but its description could not be confirmed: what Plane holds now is not the expected text, letter by letter; nothing is written again`,
