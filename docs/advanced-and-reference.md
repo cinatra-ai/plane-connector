@@ -57,13 +57,28 @@ project; an unknown input field is refused:
   States that it acts outward.
 - `plane_work_items_list` — list the items Cinatra manages in the project.
   States that it does not act outward.
-- `plane_work_item_update` — changes the start and due date of a work item,
-  named by its natural key. Only the dates given are changed, out of
-  `startDate` and `dueDate`. The title, the description (text, status,
-  dependencies), assignees and comments are not changed: text and dependencies
-  are changed in Plane itself. A date cannot be removed. No date to change, a
-  day that does not exist and a due date before the start date are refused.
-  A call whose dates are already in place writes nothing (`updated: false`).
+- `plane_work_item_update` — changes the work item that carries the given
+  natural key. An item without that key, such as one a person made in Plane, is
+  never changed. Only the fields given are changed, out of `title`, `body`,
+  `status`, `startDate` and `dueDate`. A `title` needs a letter or a digit. A new
+  one is refused, and nothing is written, when the stored title is not in the form
+  this connector writes, for example because a person added words behind the
+  marker, or because it was created with a space at its end. `body` replaces the whole text of the item, also what a person wrote
+  there; the status block stays. White space at its start and end is removed.
+  `status` can only be `todo`, which opens a closed item again; an item in the
+  backlog, in progress or blocked is refused. A new `body` or `status` is refused,
+  and nothing is written, when the status block is missing, is there twice, was
+  changed by hand, or is not the one whose status every tool reads. The title and the dates can still be changed then. Dependencies,
+  assignees and comments are not changed. A date cannot be removed. A `title` or
+  `body` that holds one of the marks this connector uses itself, those of the
+  trigger items included, is refused. No field to change, a day that does not exist
+  and a due date before the start date are refused. A call whose values are already
+  in place writes nothing (`updated: false`); it is refused when one of the
+  plain copies that Plane returns is empty or holds another text. After a write the item is read back,
+  and its description is compared letter by letter. Of a plain copy that Plane made
+  anew, the text (white space aside) and the status block are compared. When it is not the same, the
+  answer is an error which says that the change was saved but the description could
+  not be confirmed; nothing is written again.
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
 - `plane_work_item_comment_add` — add a plain-text comment (not read as HTML)
@@ -75,6 +90,11 @@ project; an unknown input field is refused:
 
 Update, comment and close address only the item whose key is exactly the given
 key; an unknown or ambiguous key is refused before any write.
+
+Update and close read the item again directly before the write. When its key, version
+or stored content changed since the first read, the call is refused as `conflict` and nothing is written;
+the same call can be made again. Plane has no conditional write, so a change in
+the moment between that second read and the write is not noticed.
 
 One limit of an update: Plane compares start and due date only when one request
 carries both, so the connector compares a single given date with the stored one.
