@@ -118,6 +118,26 @@ describe("PlaneConnectorSetupImpl — tab presence + order (Help always LAST)", 
   });
 });
 
+describe("PlaneConnectorSetupImpl — the settings that the form was opened with", () => {
+  /** The hidden field of the form on a page with these settings. */
+  async function mark(load: PlaneConnectorHostDeps["loadInstanceConfig"]) {
+    registerPlaneConnector({ ...buildDeps(null), loadInstanceConfig: load });
+    const root = (await PlaneConnectorSetupImpl()) as React.ReactElement<Record<string, unknown>>;
+    const panel = findAllOfType(root, TabsContent)[0].props as Record<string, unknown>;
+    const inner = panel.children as React.ReactElement<Record<string, unknown>>;
+    const rendered = (inner.type as (props: Record<string, unknown>) => React.ReactElement)(inner.props);
+    const fields = findAllOfType(rendered, Input).map((field) => field.props as Record<string, unknown>);
+    return fields.filter((field) => field.name === "openedWith");
+  }
+
+  // Breaks if the form shows some settings and carries the mark of others.
+  it("the form carries when they were saved, and nothing when none are saved or readable", async () => {
+    expect(await mark(async () => INSTANCE)).toEqual([{ type: "hidden", name: "openedWith", value: INSTANCE.updatedAt }]);
+    expect(await mark(async () => null)).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
+    expect(await mark(async () => Promise.reject(new Error("no database")))).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
+  });
+});
+
 describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
   async function getContentPanels(instance: PlaneInstanceConfig | null) {
     const root = await renderTree(instance);
@@ -190,7 +210,7 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
       ]),
     );
     expect([...byName.keys()].sort()).toEqual(
-      ["apiToken", "baseUrl", "projectId", "workspaceSlug"].sort(),
+      ["apiToken", "baseUrl", "openedWith", "projectId", "workspaceSlug"].sort(),
     );
     expect(byName.get("baseUrl")!.defaultValue).toBe(INSTANCE.baseUrl);
     expect(byName.get("workspaceSlug")!.defaultValue).toBe(INSTANCE.workspaceSlug);

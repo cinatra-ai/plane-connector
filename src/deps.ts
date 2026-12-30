@@ -57,6 +57,12 @@ export type PlaneInstanceConfig = {
   updatedAt: string;
 };
 
+/** What the setup form goes by when it is opened: when these settings were saved, as
+ *  the page shows it. Empty when none are saved or they could not be read. */
+export function settingsMark(settings: PlaneInstanceConfig | null): string {
+  return settings?.updatedAt ?? "";
+}
+
 export interface PlaneConnectorHostDeps {
   /** The host secrets codec (encrypt/decrypt the PAT). */
   secretsCodec: PlaneSecretsCodec;
