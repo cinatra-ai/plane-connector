@@ -34,6 +34,7 @@ import {
   type PlaneInstanceConfig,
   type PlaneSecretsCodec,
 } from "./deps";
+import { trimTrailingSlashes, workspaceBase } from "./plane-rest-call";
 
 /** Plane CE versions the scripted headless mint is validated against. The
  *  internal sign-in / api-token endpoints are version-pinned; keep this in
@@ -45,15 +46,6 @@ export const SUPPORTED_PLANE_VERSIONS = ["1.3.1"] as const;
  *  (plane-rest-call resolveInstance), so a reused config keeps its own id. */
 const DEFAULT_INSTANCE_ID = "plane-default";
 const DEFAULT_TOKEN_LABEL = "cinatra-connector";
-
-/** Strip trailing "/" from a URL, in LINEAR time. A regex like `/\/+$/` is a
- *  polynomial-ReDoS hazard on adversarial input (CodeQL js/polynomial-redos), so
- *  scan the tail directly instead. */
-function trimTrailingSlashes(s: string): string {
-  let end = s.length;
-  while (end > 0 && s.charCodeAt(end - 1) === 47 /* "/" */) end -= 1;
-  return s.slice(0, end);
-}
 
 /** Host facilities the provisioning needs — a narrowing of PlaneConnectorHostDeps
  *  plus an injectable fetch (default global) so the flow is unit-testable without
@@ -147,17 +139,16 @@ export async function validatePlaneToken(
   workspaceSlug: string,
   pat: string,
 ): Promise<PlaneValidation> {
-  const root = trimTrailingSlashes(baseUrl);
-  const url = `${root}/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/projects/`;
   let res: Response;
   try {
-    res = await fetchImpl(url, {
+    res = await fetchImpl(`${workspaceBase(baseUrl, workspaceSlug)}/projects/`, {
       method: "GET",
       headers: { "x-api-key": pat, accept: "application/json" },
       signal: AbortSignal.timeout(15000),
     });
   } catch {
-    // network error / abort / timeout — TRANSIENT, never a mint trigger.
+    // network error / abort / timeout — TRANSIENT, never a mint trigger. A slug
+    // that is no name is not asked at all.
     return "unreachable";
   }
   if (res.status === 200) return "ok";

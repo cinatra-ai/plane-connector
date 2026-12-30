@@ -29,6 +29,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { getPlaneDeps, type PlaneInstanceConfig } from "./deps";
+import { isPlaneWorkItem } from "./plane-work-item";
 
 export class PlaneRestError extends Error {
   readonly status: number;
@@ -84,6 +85,12 @@ async function resolveInstance(): Promise<ResolvedPlaneInstance> {
       "Plane instance not configured — connect a Plane workspace + project via the connector setup page first.",
     );
   }
+  return { config, pat: decryptPlanePat(config) };
+}
+
+/** The decrypted PAT of a stored instance config. */
+export function decryptPlanePat(config: PlaneInstanceConfig): string {
+  const deps = getPlaneDeps();
   let pat: string;
   try {
     // In-process decrypt; the plaintext PAT never leaves this server-side scope
@@ -97,16 +104,102 @@ async function resolveInstance(): Promise<ResolvedPlaneInstance> {
   if (!pat) {
     throw new PlaneConfigError("Plane PAT is empty after decryption.");
   }
-  return { config, pat };
+  return pat;
+}
+
+/** The bounded read that proves an instance: a list answer means that the PAT
+ *  authenticates and that the workspace and the project resolve. */
+export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
+
+/** The most that is kept of an answer to the check below: far more than one work
+ *  item with a long text. */
+const PROBE_MAX_BYTES = 5 * 1024 * 1024;
+
+/** The bytes of an answer, or null when it has none or is longer than the limit:
+ *  reading stops with the first piece that passes it, and that piece is not kept.
+ *  Throws only when the reading itself fails. */
+async function bytesWithinLimit(response: Response): Promise<Uint8Array | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  // One buffer of the full size, so the number of the pieces costs no memory.
+  const kept = new Uint8Array(PROBE_MAX_BYTES);
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return kept.subarray(0, bytes);
+    if (bytes + value.byteLength > PROBE_MAX_BYTES) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    kept.set(value, bytes);
+    bytes += value.byteLength;
+  }
+}
+
+/**
+ * Ask Plane with exactly this configuration and PAT, whatever is stored.
+ * Throws when Plane does not answer with a list of work items. A redirect is not
+ * followed and counts as no answer: it has to come from the address that was given.
+ * The time limit holds until the whole answer is read.
+ *
+ * SECRET BOUNDARY: the messages are fixed labels and the HTTP status. The text of
+ * a failed fetch can repeat a header, and the body of an answer is not ours.
+ */
+export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pat: string): Promise<void> {
+  const notReached = () => new PlaneRestError(0, "upstream fetch failed (network/timeout)");
+  const response = await fetch(`${projectBase(config)}${PLANE_PROBE_PATH}`, {
+    method: "GET",
+    headers: { "x-api-key": pat, accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => null);
+  if (!response?.ok) {
+    // Only the status counts here, so the body is dropped unread.
+    response?.body?.cancel().catch(() => {});
+    if (!response || response.status < 400) throw notReached();
+    throw new PlaneRestError(response.status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${response.status}`);
+  }
+  const bytes = await bytesWithinLimit(response).catch(() => {
+    throw notReached();
+  });
+  let list: unknown;
+  try {
+    // Strict: a byte that is no UTF-8 makes the answer invalid, it is not replaced.
+    list = bytes && JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    list = undefined;
+  }
+  const rows = Array.isArray(list) ? list : (list as { results?: unknown } | null | undefined)?.results;
+  if (!Array.isArray(rows) || !rows.every(isPlaneWorkItem)) {
+    throw new PlaneRestError(200, "failed to parse Plane REST response as JSON");
+  }
+}
+
+/** A name as one part of an address. No name, "." and ".." are refused: they stay
+ *  as they are when they are encoded, and the request goes to another path. */
+function addressPart(name: string, refusal: string): string {
+  if (/^\.{0,2}$/.test(name)) throw new PlaneConfigError(refusal);
+  return encodeURIComponent(name);
+}
+
+/** Strip trailing "/" from a URL, in LINEAR time. A regex like `/\/+$/` is a
+ *  polynomial-ReDoS hazard on adversarial input (CodeQL js/polynomial-redos), so
+ *  scan the tail directly instead. */
+export function trimTrailingSlashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === 47 /* "/" */) end -= 1;
+  return s.slice(0, end);
+}
+
+/** The REST base of a workspace: `${baseUrl}/api/v1/workspaces/{slug}`. */
+export function workspaceBase(baseUrl: string, workspaceSlug: string): string {
+  return `${trimTrailingSlashes(baseUrl)}/api/v1/workspaces/${addressPart(workspaceSlug, "Workspace slug is required.")}`;
 }
 
 /** Build the project-scoped REST base for the active instance:
  *  `${baseUrl}/api/v1/workspaces/{slug}/projects/{projectId}`. */
 function projectBase(config: PlaneInstanceConfig): string {
-  const root = config.baseUrl.replace(/\/+$/, "");
-  return `${root}/api/v1/workspaces/${encodeURIComponent(
-    config.workspaceSlug,
-  )}/projects/${encodeURIComponent(config.projectId)}`;
+  return `${workspaceBase(config.baseUrl, config.workspaceSlug)}/projects/${addressPart(config.projectId, "Project id is required.")}`;
 }
 
 export type PlaneRestMethod = "GET" | "POST" | "PATCH" | "DELETE";

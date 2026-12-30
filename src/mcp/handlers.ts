@@ -10,10 +10,12 @@ import { z } from "zod";
 
 import { getPlaneDeps } from "../deps";
 import {
+  PLANE_PROBE_PATH,
   planeRest,
   PlaneRestError,
   PlaneConfigError,
   withPinnedPlaneInstance,
+  workspaceBase,
 } from "../plane-rest-call";
 import {
   planeWorkStore,
@@ -57,10 +59,8 @@ export async function planeStatusHandler(): Promise<PlaneStatusResult> {
       message: "plane_status: no Plane instance configured.",
     };
   }
-  // Probe the project scope with a bounded work-item list — a 200 proves the
-  // PAT authenticates and the workspace+project resolve.
   try {
-    await planeRest("GET", `/work-items/?per_page=1`);
+    await planeRest("GET", PLANE_PROBE_PATH);
     return {
       reachable: true,
       instanceId: config.instanceId,
@@ -124,8 +124,7 @@ export async function planeProjectsListHandler(): Promise<PlaneProject[]> {
   const config = await deps.loadInstanceConfig();
   if (!config) return [];
   const pat = deps.secretsCodec.decryptSecret(config.encryptedPat, config.instanceId);
-  const root = config.baseUrl.replace(/\/+$/, "");
-  const url = `${root}/api/v1/workspaces/${encodeURIComponent(config.workspaceSlug)}/projects/`;
+  const url = `${workspaceBase(config.baseUrl, config.workspaceSlug)}/projects/`;
   const res = await fetch(url, {
     method: "GET",
     headers: { "x-api-key": pat, accept: "application/json" },

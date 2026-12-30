@@ -11,9 +11,12 @@
 // matching the sibling connectors' setup actions. The guard fails closed on a
 // denied/absent actor, so a directly-POSTed action can never bypass the page.
 
+import { isDeepStrictEqual } from "node:util";
+
 import { z } from "zod";
 import { requireExtensionAction } from "@cinatra-ai/sdk-extensions";
 import { getPlaneDeps, type PlaneInstanceConfig } from "./deps";
+import { assertPlaneInstanceAnswers, decryptPlanePat, trimTrailingSlashes } from "./plane-rest-call";
 
 const PACKAGE_ID = "@cinatra-ai/plane-connector";
 
@@ -36,7 +39,8 @@ const connectSchema = z.object({
         // http on a private network, and the REST layer already accepts it
         // (plane-rest-call). Forcing https would break the documented
         // self-hosted path.
-        return url.protocol === "https:" || url.protocol === "http:";
+        // The REST path is appended to it, so a query or a fragment would swallow it.
+        return (url.protocol === "https:" || url.protocol === "http:") && !/[?#]/.test(value);
       } catch {
         return false;
       }
@@ -49,9 +53,13 @@ const connectSchema = z.object({
 
 /**
  * Connect (or update) the Plane instance from the setup form: validate the
- * input, encrypt the PAT via the host secretsCodec, and persist the instance
- * config through the already-wired saveInstanceConfig. On update, a blank token
- * field keeps the stored (encrypted) PAT. The PAT is never stored in plaintext.
+ * input, ask Plane with exactly these values, encrypt the PAT via the host
+ * secretsCodec, and persist the instance config through the already-wired
+ * saveInstanceConfig. When Plane does not answer, or the stored settings changed
+ * while it was asked, nothing is stored. On update, a
+ * blank token field keeps the stored (encrypted) PAT, but only for the address it
+ * was stored with: a changed address needs the token again. The PAT is never
+ * stored in plaintext.
  */
 export async function connectPlaneAction(formData: FormData): Promise<void> {
   await requireExtensionAction(PACKAGE_ID, "manage");
@@ -69,12 +77,18 @@ export async function connectPlaneAction(formData: FormData): Promise<void> {
   // Preserve an existing instance's id so a reused PAT envelope's AAD matches.
   const instanceId = existing?.instanceId ?? DEFAULT_INSTANCE_ID;
 
+  // Normalize: strip trailing slashes (projectBase re-appends the REST path).
+  const baseUrl = trimTrailingSlashes(input.baseUrl);
+
   const token = (input.apiToken ?? "").trim();
+  let pat: string;
   let encryptedPat: PlaneInstanceConfig["encryptedPat"];
   if (token.length > 0) {
+    pat = token;
     // AAD = instanceId (mirrors the decrypt binding in resolveInstance).
     encryptedPat = deps.secretsCodec.encryptSecret(token, instanceId);
-  } else if (existing) {
+  } else if (existing && trimTrailingSlashes(existing.baseUrl) === baseUrl) {
+    pat = decryptPlanePat(existing);
     encryptedPat = existing.encryptedPat;
   } else {
     throw new Error(
@@ -84,13 +98,19 @@ export async function connectPlaneAction(formData: FormData): Promise<void> {
 
   const config: PlaneInstanceConfig = {
     instanceId,
-    // Normalize: strip trailing slashes (projectBase re-appends the REST path).
-    baseUrl: input.baseUrl.replace(/\/+$/, ""),
+    baseUrl,
     workspaceSlug: input.workspaceSlug,
     projectId: input.projectId,
     encryptedPat,
     updatedAt: new Date().toISOString(),
   };
 
+  await assertPlaneInstanceAnswers(config, pat);
+  // Another save can land while Plane is asked, and this one would write its older
+  // values over it. The host keeps settings it has read for up to ten seconds in
+  // each process, so a save in another process can still be missed.
+  if (!isDeepStrictEqual(await deps.loadInstanceConfig(), existing)) {
+    throw new Error("The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.");
+  }
   await deps.saveInstanceConfig(config);
 }
