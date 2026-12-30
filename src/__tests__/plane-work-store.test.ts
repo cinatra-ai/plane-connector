@@ -2117,7 +2117,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["the first", copyText(FORMATTED_TEXT), undefined, "written"],
     ["the second", undefined, copyText(FORMATTED_TEXT), "written"],
     ["both", copyText(FORMATTED_TEXT), copyText(FORMATTED_TEXT), "written"],
-    ["both, one with other line breaks", copyText(FORMATTED_TEXT.replace("\n", "\n\n")), copyText(FORMATTED_TEXT), "written"],
+    ["both, one with other line breaks", copyText(FORMATTED_TEXT.replace(/\n/g, "\n\n")), copyText(FORMATTED_TEXT), "written"],
     ["the first, with another text", copyText("Another"), undefined, "text differs"],
     ["the second, with another text", undefined, copyText("Another"), "text differs"],
     ["both, the first with another text", copyText("Another"), copyText(FORMATTED_TEXT), "text differs"],
