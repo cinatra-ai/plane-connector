@@ -56,8 +56,8 @@ target workspace and project.
    - **Workspace slug** — e.g. `acme`
    - **Project id** — the project UUID
    - **API token** — the `plane_api_...` token from Step 1
-3. Click **Save**. Cinatra stores the token encrypted at rest and verifies the
-   connection.
+3. Click **Save**. Cinatra verifies the connection and then stores the token
+   encrypted at rest.
 
 ## Step 4 — Mirror a scheduled run
 
