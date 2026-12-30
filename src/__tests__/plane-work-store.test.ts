@@ -1943,6 +1943,10 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["is there a second time with its brackets as names", html("done") + block("blocked").replaceAll("[", "&lsqb;").replaceAll("]", "&rbrack;")],
     ["is there a second time with its brackets as numbers without an end", html("done") + block("blocked").replaceAll("[", "&#91").replaceAll("]", "&#93")],
     ["is there a second time with other signs as entities", html("done") + block("blocked").replaceAll("cinatra-", "&#99;inatra&#45;").replaceAll("[/", "[&sol;")],
+    ["has a formatted closing mark", html("done").replace("[/cinatra-", "[/<b>cinatra</b>-")],
+    ["is there while a tag names a mark", html("done").replace("twice", '<a title="[cinatra-work-store]">twice</a>')],
+    ["stands in a comment", `<p>A word</p><!--${block("done")}-->`],
+    ["is there beside a comment", `<!-- note -->${html("done")}`],
     ["is there a second time with a formatted mark", html("done") + block("done").replaceAll("cinatra-", "<b>cinatra</b>-")],
   ])("a status block that %s is refused for a status, and not for a title and a date", async (_what, stored) => {
     const over = { description_html: stored, ...(stored === null ? { description: copyOf(html("done")) } : {}) };
@@ -1968,7 +1972,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["the status that was right", "todo", { status: "todo", title: "New" }, { description_html: html("done") }, TEXT_CHANGED],
     ["the status that was right", "todo", { status: "todo", dueDate: "2026-07-20" }, { description_html: html("cancelled") }, TEXT_CHANGED],
     ["the status that was right", "todo", { status: "todo", title: "New" }, { description_html: html("blocked") }, "work item wi-9 is not closed (its status is blocked); status todo only opens a closed item again"],
-    ["a plain copy", "done", { status: "todo" }, { description: "Mine" }, "a plain copy of the text of work item wi-9 does not say the same as the item"],
+    ["a plain copy", "done", { status: "todo" }, { description: "Mine" }, "Plane returns a plain copy of the text of work item wi-9, and this connector does not compare the two"],
     ["the title", "done", { status: "todo" }, { name: "Mine [cinatra-work:proj1/build]" }, HEAD_CHANGED],
     ["a date", "done", { status: "todo" }, { start_date: "2026-07-11" }, HEAD_CHANGED],
     ["the title that was right", "done", { title: "Build the thing", dueDate: "2026-07-20" }, { name: "Mine [cinatra-work:proj1/build]" }, HEAD_CHANGED],
@@ -1988,6 +1992,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
   it.each<[string, (sent: string) => string | null, string]>([
     ["leaves the text out", () => null, "status, body"],
     ["keeps the old one", () => html("done"), "status, body"],
+    ["puts two frames around it", (sent) => `<div><div>${sent}</div></div>`, "body"],
     ["puts something else around it", (sent) => `<div><p>x</p>${sent}</div>`, "body"],
     ["drops an empty line", (sent) => sent.replace("<p></p>", ""), "body"],
     ["drops the dependencies", (sent) => sent.replace(" proj1/plan", ""), "body"],
@@ -2030,162 +2035,90 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
   });
 
-  // The table: a plain copy made from the stored HTML, and what is done to it. Each row
-  // is run with the copy as it is before the write and as it is behind it.
-  const SAME: Array<[string, (copy: string) => unknown]> = [
-    ["the same", (copy) => copy],
+  // The connector reads a filled plain copy before the HTML and does not compare the two.
+  const COPY: Array<[string, (stored: unknown) => unknown]> = [
+    ["with the same text", copyOf],
+    ["with another text", () => "Mine"],
+    ["with another status", (stored) => copyOf(stored).replace(/status: \w+/, "status: cancelled")],
+  ];
+  const NO_COPY: Array<[string, (stored: unknown) => unknown]> = [
     ["missing", () => null],
+    ["empty", () => ""],
     ["blank", () => " \n\u00a0"],
     ["in a form that is no text", () => ({ type: "doc" })],
-    ["with more empty lines", (copy) => copy.replace(/\n\n/g, "\n\n\n\n")],
-    ["with other blanks at line ends", (copy) => copy.replace(/\n/g, " \u00a0\r\n")],
-    ["with empty lines before and behind it", (copy) => `\n \n${copy}\n\n`],
   ];
-  const OTHER: Array<[string, (copy: string) => unknown]> = [
-    ["with another word", (copy) => copy.replace("twice", "once")],
-    ["with one more blank in a line", (copy) => copy.replace("Do the", "Do  the")],
-    ["with a blank before its first line", (copy) => ` ${copy}`],
-    ["with an empty line and a tab before its first line", (copy) => `\n\t${copy}`],
-    ["with a blank before another line", (copy) => copy.replace("\ntwice", "\n twice")],
-    ["with its lines joined", (copy) => copy.replace(/\n/g, " ")],
-    ["with two lines joined", (copy) => copy.replace("build\ntwice", "build twice")],
-    ["with another status", (copy) => copy.replace(/status: \w+/, "status: cancelled")],
-    ["with a word behind the status", (copy) => copy.replace(/status: \w+/, "$& more")],
-    ["with a line behind the status", (copy) => copy.replace(/status: \w+/, "$&\nmore")],
-    ["with other dependencies", (copy) => copy.replace("proj1/plan", "proj1/other")],
-    ["without the closing mark", (copy) => copy.replace("[/cinatra-work-store]", "")],
-    ["without the closing mark and with text behind the status", (copy) => copy.replace(/(status: \w+)[^]*/, "$1\nmore")],
-    ["without the block", (copy) => copy.replace(/\[cinatra[^]*/, "")],
-    ["with a text behind the block", (copy) => `${copy}\nmore`],
-    ["with a second block", (copy) => `${copy}\n${copy}`],
-  ];
-  const rows = (cases: typeof SAME) => COPIES.flatMap((name) => cases.map(([what, make]) => ({ name, what, make })));
+  const rows = (cases: typeof COPY) => COPIES.flatMap((name) => cases.map(([what, make]) => ({ name, what, make })));
 
-  it.each(rows(SAME))("$name $what is no other text, before the write and behind it", async ({ name, make }) => {
-    const { sent, answer } = await run(item("done", { [name]: make(copyOf(html("done"))) }), { status: "todo" }, {
-      stores: (held) => ({ [name]: make(copyOf(held.description_html)) }),
-    });
+  it.each(rows(COPY))("$name $what is refused before the write and is no confirmation behind it, and a title and a date are written", async ({ name, make }) => {
+    for (const [status, fields] of [["done", { status: "todo" }], ["todo", { status: "todo" }], ["todo", { status: "todo", title: "New" }]] as const) {
+      expect(await run(item(status, { [name]: make(html(status)) }), fields)).toEqual(
+        conflict("Plane returns a plain copy of the text of work item wi-9, and this connector does not compare the two"),
+      );
+    }
+    const behind: Plane = { stores: (held) => ({ [name]: make(held.description_html) }) };
+    const opened = await run(item("done"), { status: "todo" }, behind);
+    expect(opened).toEqual({ sent: [{ description_html: html("todo") }], answer: lost("status") });
+    const titled = await run(item("todo"), { status: "todo", title: "New" }, behind);
+    expect(titled).toEqual({ sent: [{ name: "New [cinatra-work:proj1/build]" }], answer: lost("status") });
+    const { sent, answer } = await run(item("done", { [name]: make(html("done")) }), { title: "New", dueDate: "2026-07-20" });
+    expect(sent).toEqual([{ name: "New [cinatra-work:proj1/build]", target_date: "2026-07-20" }]);
+    expect(answer).toMatchObject({ updated: true, item: { title: "New", dueDate: "2026-07-20" } });
+  });
+
+  it.each(rows(NO_COPY))("$name $what is no copy, before the write and behind it", async ({ name, make }) => {
+    const { sent, answer } = await run(item("done", { [name]: make(null) }), { status: "todo" }, { stores: () => ({ [name]: make(null) }) });
     expect(sent).toEqual([{ description_html: html("todo") }]);
     expect(answer).toMatchObject({ updated: true, item: { status: "todo", dependsOn: ["proj1/plan"] } });
   });
 
-  // Plane may store a no-break space as such or as `&nbsp;`, and a copy may hold a blank.
-  it.each(["&nbsp;", "\u00a0", " "].flatMap((stored) => ["\u00a0", " "].map((copied) => [stored, copied])))(
-    "a text with %j is the same as a copy with %j",
-    async (stored, copied) => {
-      const text = (status: string) => `<div><p>a${stored}b</p>${block(status)}</div>`;
-      const copies = (status: string) => {
-        const copy = copyOf(text(status)).replace(stored, copied);
-        return { description_stripped: copy, description: copy };
-      };
-      const { sent, answer } = await run(storedItem({ description_html: text("done"), ...copies("done") }), { status: "todo" }, { stores: () => copies("todo") });
-      expect(sent).toEqual([{ description_html: text("todo") }]);
-      expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
-    },
-  );
-
-  /** An item whose text begins with this HTML, and whose two copies say it in these words. */
-  const said = (written: string, words: string) => {
-    const text = (status: string) => `<div><p>${written}</p>${block(status)}</div>`;
-    const copies = (status: string) => {
-      const copy = `${words}\n${copyOf(block(status))}`;
-      return { description_stripped: copy, description: copy };
-    };
-    return { text, copies, stored: storedItem({ description_html: text("done"), ...copies("done") }) };
+  /** Open an item whose text begins with `written`, at a Plane that stores `kept` for it. */
+  const storedAs = async (written: string, kept: string) => {
+    const text = (begin: string, status: string) => `<div><p>${begin}</p>${block(status)}</div>`;
+    const { sent, answer } = await run(storedItem({ description_html: text(written, "done") }), { status: "todo" }, {
+      stores: () => ({ description_html: text(kept, "todo") }),
+    });
+    expect(sent).toEqual([{ description_html: text(written, "todo") }]);
+    return answer;
   };
 
-  // Breaks if an entity is read otherwise than it is shown: a right copy would be
-  // refused, and one that spells the entity out would pass.
+  // Plane cleans a text before it stores it, and spells the entities in its own way: only
+  // `&`, `<`, `>` and the no-break space are entities then.
   it.each([
     ["Tom&#39;s", "Tom's"],
     ["Tom&#x27;s and Tom&#X27;s", "Tom's and Tom's"],
     ["&quot;Go&quot; &apos;on&apos;", "\"Go\" 'on'"],
-    ["1 &lt; 2 &amp;&amp; 3 &gt; 2", "1 < 2 && 3 > 2"],
+    ["1 &#60; 2 &AMP;&#38; 3 &gt; 2", "1 &lt; 2 &amp;&amp; 3 &gt; 2"],
     ["&eacute;&Eacute;&uuml;&szlig;&yuml;&iexcl;", "\u00e9\u00c9\u00fc\u00df\u00ff\u00a1"],
     ["a&ndash;b&mdash;c&hellip; &euro;5 &lsquo;x&rsquo; &ldquo;y&rdquo;", "a\u2013b\u2014c\u2026 \u20ac5 \u2018x\u2019 \u201cy\u201d"],
     ["&#128640; &#8217;", "\u{1f680} \u2019"],
     ["&#150; &#x80;", "\u2013 \u20ac"],
     ["&#91x&#93", "[x]"],
     ["&#0;&#xD800;&#1114112;", "\ufffd\ufffd\ufffd"],
-    ["&amp;#39; &amp;lt; &amp;amp;", "&#39; &lt; &amp;"],
-    ["AT&T, R&D", "AT&T, R&D"],
-    ["a&#160;b", "a b"],
-  ])("the text %j is what a copy says with %j, and not with the entities spelled out", async (written, words) => {
-    const right = said(written, words);
-    const opened = await run(right.stored, { status: "todo" }, { stores: () => right.copies("todo") });
-    expect(opened.sent).toEqual([{ description_html: right.text("todo") }]);
-    expect(opened.answer).toMatchObject({ updated: true, item: { status: "todo" } });
-    for (const wrong of [said(written, `${words}x`), ...(written === words ? [] : [said(written, written)])]) {
-      expect(await run(wrong.stored, { status: "todo" })).toEqual(
-        conflict("a plain copy of the text of work item wi-9 does not say the same as the item"),
-      );
-      const { stored } = said(written, words);
-      expect((await run(stored, { status: "todo" }, { stores: () => wrong.copies("todo") })).answer).toEqual(lost("status"));
-    }
+    ["AT&T, R&D", "AT&amp;T, R&amp;D"],
+    ["a&#160;b\u00a0c", "a&nbsp;b&nbsp;c"],
+  ])("a text sent as %j and stored as %j is confirmed, and not when the entities are spelled out", async (written, kept) => {
+    expect(await storedAs(written, kept)).toMatchObject({ updated: true, item: { status: "todo" } });
+    expect(await storedAs(written, `${kept}x`)).toEqual(lost("body"));
+    const spelled = written.replaceAll("&", "&amp;");
+    if (spelled !== kept) expect(await storedAs(written, spelled)).toEqual(lost("body"));
   });
 
-  // Nothing is guessed: the connector does not know what such a text shows.
-  it.each(["&nosuch;", "&copy 2026", "&notit;", "&NBSP;"])("no copy says the same as a text with %j, and without a copy the item is opened", async (written) => {
-    for (const words of [written, "", "\u00a9 2026", "\u00acit;"]) {
-      expect((await run(said(written, words).stored, { status: "todo" })).sent).toEqual([]);
-    }
-    const { text } = said(written, "");
-    const { sent, answer } = await run(storedItem({ description_html: text("done") }), { status: "todo" });
-    expect(sent).toEqual([{ description_html: text("todo") }]);
-    expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
+  it.each([
+    ["a no-break space becomes a blank", "a&nbsp;b", "a b"],
+    ["a text becomes a tag", "&lt;b&gt;x&lt;/b&gt;", "<b>x</b>"],
+    ["an entity is decoded twice", "a&amp;lt;b", "a&lt;b"],
+    ["an unknown name becomes another one", "&nosuch;", "&other;"],
+    ["an unknown name is spelled out", "&ccaron;", "&amp;ccaron;"],
+    ["a name without its end is spelled out", "&copy 2026", "&amp;copy 2026"],
+    ["a title gets another word", '<a title="Tom&#39;s">x</a>', '<a title="Toms">x</a>'],
+    ["a title is cut and a tag gets an id", '<a title="x&quot; id=&quot;y">x</a>', '<a title="x" id="y">x</a>'],
+    ["a title with a > is cut and a tag gets an id", '<a title="a>x&quot; id=&quot;y">x</a>', '<a title="a>x" id="y">x</a>'],
+    ["a title in single quotes with a > is cut", "<a title='a>x&#39; id=&#39;y'>x</a>", "<a title='a>x' id='y'>x</a>"],
+  ])("a text in which %s is reported as lost", async (_what, written, kept) => {
+    expect(await storedAs(written, kept)).toEqual(lost("body"));
   });
 
-  // Plane cleans a text before it stores it, and spells the entities in its own way.
-  it.each<[string, string, string | null]>([
-    ["Tom&#39;s &quot;x&quot;", "Tom's \"x\"", null],
-    ["a\u00a0b", "a&nbsp;b", null],
-    ["a&nbsp;b", "a b", "body"],
-    ["&lt;b&gt;x&lt;/b&gt;", "<b>x</b>", "body"],
-    ["a&amp;lt;b", "a&lt;b", "body"],
-    ["&nosuch;", "&other;", "body"],
-    ['<a title="Tom&#39;s">x</a>', '<a title="Toms">x</a>', "body"],
-    ['<a title="x&quot; id=&quot;y">x</a>', '<a title="x" id="y">x</a>', "body"],
-  ])("a text sent as %j and stored as %j is reported as lost: %j", async (written, kept, fields) => {
-    const { text } = said(written, "");
-    const { sent, answer } = await run(storedItem({ description_html: text("done") }), { status: "todo" }, {
-      stores: () => ({ description_html: said(kept, "").text("todo") }),
-    });
-    expect(sent).toEqual([{ description_html: text("todo") }]);
-    if (fields === null) expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
-    else expect(answer).toEqual(lost(fields));
-  });
-
-  it.each(["  ", "\u00a0", "&nbsp;", "\t"])("%j before the first word of the text belongs in a copy too", async (indent) => {
-    const text = (status: string) => `<div><p>${indent}Build</p>${block(status)}</div>`;
-    const copies = (status: string, before: string) => {
-      const copy = copyOf(text(status)).replace(indent, before);
-      return { description_stripped: copy, description: copy };
-    };
-    const own = indent === "&nbsp;" ? " " : indent;
-    const stored = (before: string) => storedItem({ description_html: text("done"), ...copies("done", before) });
-    const { sent, answer } = await run(stored(own), { status: "todo" }, { stores: () => copies("todo", own) });
-    expect(sent).toEqual([{ description_html: text("todo") }]);
-    expect(answer).toMatchObject({ updated: true, item: { status: "todo" } });
-    expect(await run(stored(""), { status: "todo" })).toEqual(
-      conflict("a plain copy of the text of work item wi-9 does not say the same as the item"),
-    );
-    expect((await run(stored(own), { status: "todo" }, { stores: () => copies("todo", "") })).answer).toEqual(lost("status"));
-  });
-
-  // The other copy is right each time, so neither of the two may stand for both.
-  it.each(rows(OTHER))("$name $what is refused before the write and is no confirmation behind it", async ({ name, make }) => {
-    const copies = (stored: unknown) => {
-      const right = copyOf(stored);
-      return { description_stripped: right, description: right, [name]: make(right) };
-    };
-    for (const [status, fields] of [["done", { status: "todo" }], ["todo", { status: "todo", title: "New" }]] as const) {
-      expect(await run(item(status, copies(html(status))), fields)).toEqual(
-        conflict("a plain copy of the text of work item wi-9 does not say the same as the item"),
-      );
-    }
-    const opened = await run(item("done"), { status: "todo" }, { stores: (held) => copies(held.description_html) });
-    expect(opened).toEqual({ sent: [{ description_html: html("todo") }], answer: lost("status") });
-    const titled = await run(item("todo"), { status: "todo", title: "New" }, { stores: (held) => copies(held.description_html) });
-    expect(titled).toEqual({ sent: [{ name: "New [cinatra-work:proj1/build]" }], answer: lost("status") });
+  it.each(["&nosuch;", "&ccaron;", "&copy 2026", '<a title="a>b">x</a>'])("a text with %j that is stored to the letter is confirmed", async (written) => {
+    expect(await storedAs(written, written)).toMatchObject({ updated: true, item: { status: "todo" } });
   });
 });

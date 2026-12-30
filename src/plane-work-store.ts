@@ -848,7 +848,7 @@ function numberedCharacter(code: number): string {
 
 /** Text of an HTML with each entity as the character it shows, in one pass, so that
  *  `&amp;#39;` stays the text `&#39;`. A name that is not known here gets U+FFFD before
- *  it: it equals only itself, never what a copy says in its place. */
+ *  it: it equals only itself, never what it could stand for. */
 function decodedText(text: string): string {
   return text.replace(
     /&(?:#(?:x([0-9a-f]+)|([0-9]+));?|([a-z][a-z0-9]*);?)/gi,
@@ -863,65 +863,50 @@ function decodedText(text: string): string {
   );
 }
 
-/** What a stored HTML shows, one line for each paragraph. Every comparison and count
- *  below asks this text. The parsers above keep their own reading. */
-function shownText(html: string | null | undefined): string {
-  return decodedText(linesWithoutTags(html ?? ""));
+/** Whether Plane returns the text a second time, in a plain field. The parsers above read
+ *  such a copy before the HTML. It is not compared with the HTML, so no status is
+ *  changed or confirmed beside one. */
+function hasPlainCopy(raw: PlaneWorkItem): boolean {
+  return [raw.description_stripped, raw.description].some((copy: unknown) => typeof copy === "string" && copy.trim() !== "");
 }
 
 /** Whether two HTMLs have the same tags to the letter and the same characters between
- *  them. Plane spells the entities of a text that it stores in its own way. */
+ *  them. Plane spells the entities of a text that it stores in its own way. A ">" in
+ *  the quotes of an attribute does not end a tag. */
 function sameHtml(one: string, other: string): boolean {
   const [a, b] = [one, other].map((html) =>
-    JSON.stringify(html.split(/(<[^>]*>)/).map((part, i) => (i % 2 === 1 ? part : decodedText(part)))),
+    JSON.stringify(html.split(/(<(?:"[^"]*"|'[^']*'|[^'"<>])*>)/).map((part, i) => (i % 2 === 1 ? part : decodedText(part)))),
   );
   return a === b;
 }
 
-/** A whole text as it is compared: a no-break space is a space, and spaces at line
- *  ends, more than one empty line, and empty lines before and behind the text do not
- *  count. Spaces before a line do, also before the first one. */
-function comparableText(text: string): string {
-  const lines = text.replace(/\u00a0/g, " ").split("\n").map((line) => line.trimEnd());
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+/, "").trimEnd();
-}
-
-/** Whether each plain copy of the text that Plane returns filled is the text of the
- *  stored HTML, from its first to its last character. The parsers of this file are
- *  not asked: they pass over what they do not know. */
-function plainCopiesAgree(raw: PlaneWorkItem): boolean {
-  const text = comparableText(shownText(raw.description_html));
-  return [raw.description_stripped, raw.description].every((copy: unknown) => {
-    return typeof copy !== "string" || !copy.trim() || comparableText(copy) === text;
-  });
-}
-
 /** The status in the stored HTML with the two paragraphs that hold it, or null when the
  *  metadata block is not there as this connector wrote it: one opening mark, the status
- *  in a paragraph of its own behind it, and then one closing mark. Stricter than the
- *  parsers of this file, which read an item without a closing mark too. */
+ *  in a paragraph of its own behind it, and then one closing mark. An HTML with a comment
+ *  is not read: the block could stand in it. Stricter than the parsers of this file,
+ *  which read an item without a closing mark too. */
 function storedStatus(raw: PlaneWorkItem): { lines: string; status: string } | null {
   const html = raw.description_html ?? "";
   const [lines, status] = STATUS_LINES.exec(html) ?? [];
   // Asked of the shown text too: formatting or an entity inside a mark hides it in the HTML.
-  const oneBlock = [html, shownText(html)].every(
+  const oneBlock = [html, decodedText(linesWithoutTags(html))].every(
     (held) => held.match(/\[\/?cinatra-work-store\]/g)?.join("") === META_OPEN + META_CLOSE,
   );
-  return oneBlock && lines !== undefined && status !== undefined ? { lines, status } : null;
+  return oneBlock && !html.includes("<!--") && lines !== undefined && status !== undefined ? { lines, status } : null;
 }
 
 /** The `description_html` that opens a closed item again, or null when its status is
  *  `todo` already. Only the word of the status differs from the stored one. Refused,
- *  before any write: a metadata block that storedStatus does not find, a plain copy
- *  that differs, and an item not closed. */
+ *  before any write: a metadata block that storedStatus does not find, a text with a
+ *  plain copy, and an item not closed. */
 function openedDescription(raw: PlaneWorkItem): string | null {
   const refused = (why: string) => new PlaneWorkStoreError("conflict", `${why}; nothing was changed`);
   const found = storedStatus(raw);
   if (found === null) {
     throw refused(`the status block in the text of work item ${raw.id} is missing or not as this connector wrote it`);
   }
-  if (!plainCopiesAgree(raw)) {
-    throw refused(`a plain copy of the text of work item ${raw.id} does not say the same as the item`);
+  if (hasPlainCopy(raw)) {
+    throw refused(`Plane returns a plain copy of the text of work item ${raw.id}, and this connector does not compare the two`);
   }
   const { lines, status } = found;
   if (status === "todo") return null;
@@ -1189,7 +1174,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     );
     // Every named field, also one that the PATCH left out because it was there.
     if (fields.title !== undefined && back.name !== (patch.name ?? raw.name)) lost.push("title");
-    if (fields.status !== undefined && (storedStatus(back)?.status !== fields.status || !plainCopiesAgree(back))) lost.push("status");
+    if (fields.status !== undefined && (storedStatus(back)?.status !== fields.status || hasPlainCopy(back))) lost.push("status");
     // The stored HTML with its tags to the letter, but for the one <div> that Plane puts
     // around several paragraphs, and with the same characters in the text.
     const sent = patch.description_html;
