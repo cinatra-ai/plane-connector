@@ -843,8 +843,7 @@ function isSameText(one: string | null | undefined, other: string | null | undef
 function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): string | null {
   const html = raw.description_html ?? "";
   const found = findWrittenBlock(html);
-  const beside = found && textBesideBlock(raw, found);
-  if (!found || beside === null) {
+  if (!found || textBesideBlock(raw, found) === null) {
     throw new PlaneWorkStoreError(
       "conflict",
       `the status block in the text of work item ${raw.id} is missing or not as this connector wrote it; nothing was changed`,
@@ -865,15 +864,19 @@ function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): str
     const written = `${text ? `${textToHtml(text).replace(/\u00a0/g, "&nbsp;")}<p></p>` : ""}${block}`;
     next = html === written ? html : `<div>${written}</div>`;
   }
-  if (next !== html) return next;
-  // Nothing to write, but the tools read a plain copy that holds another text.
-  if (fields.body !== undefined && !isSameText(beside, fields.body)) {
-    throw new PlaneWorkStoreError(
-      "conflict",
-      `work item ${raw.id} holds this text already, but the plain copy of it that is read holds another one; nothing was changed`,
-    );
-  }
-  return null;
+  return next === html ? null : next;
+}
+
+/** Refuses an item that holds the block this connector writes while a plain copy of
+ *  it, which is what every tool then reads, holds anything else but for white space.
+ *  A repeated call would otherwise report success on a copy that an earlier write
+ *  lost. An item without a plain copy is read from its HTML and always agrees. */
+function assertPlainCopyAgrees(raw: PlaneWorkItem): void {
+  if (!findWrittenBlock(raw.description_html) || isSameText(readDescription(raw), stripHtmlToText(raw.description_html))) return;
+  throw new PlaneWorkStoreError(
+    "conflict",
+    `the plain copy of the text of work item ${raw.id}, which is what is read, does not hold what the item itself holds; nothing was changed`,
+  );
 }
 
 /** The write body that changes `raw` to the named fields, holding only the
@@ -918,10 +921,13 @@ function fieldsPatch(
     }
     body.name = composeTitle(fields.title, current.naturalKey);
   }
-  if (fields.body !== undefined || fields.status !== undefined) {
+  const changesText = fields.body !== undefined || fields.status !== undefined;
+  if (changesText) {
     const next = nextDescription(raw, fields);
     if (next !== null) body.description_html = next;
   }
+  // What is there already is only reported as done when it can be read as well.
+  if (body.description_html === undefined && (changesText || Object.keys(body).length === 0)) assertPlainCopyAgrees(raw);
   return body;
 }
 

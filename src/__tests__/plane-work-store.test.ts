@@ -1649,6 +1649,10 @@ describe("plane_work_item_update (cinatra#6285)", () => {
   const block = (status: string, start = "<p>") =>
     `${start}[cinatra-work-store]</p>${start}status: ${status}</p>${start}deps: proj1/plan</p>${start}[/cinatra-work-store]</p>`;
   const EDITED = '<p class="editor-paragraph-block">';
+  const COPY_DIFFERS = {
+    code: "conflict",
+    message: "the plain copy of the text of work item wi-9, which is what is read, does not hold what the item itself holds; nothing was changed",
+  };
   const NOT_CONFIRMED = {
     code: "write_verification",
     message:
@@ -1938,15 +1942,39 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     for (const now of [copyOf("Old"), copyOf(""), copyOf("New one")]) {
       const writes = statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: now } });
       expect((await update({ naturalKey: KEY, body: "New" })).value.error).toEqual(NOT_CONFIRMED);
-      expect((await update({ naturalKey: KEY, body: "New" })).value.error).toEqual({
-        code: "conflict",
-        message: "work item wi-9 holds this text already, but the plain copy of it that is read holds another one; nothing was changed",
-      });
+      expect((await update({ naturalKey: KEY, body: "New" })).value.error).toEqual(COPY_DIFFERS);
+      expect((await update({ naturalKey: KEY, title: "New", body: "New" })).value.error).toEqual(COPY_DIFFERS);
       expect(writes).toHaveLength(1);
     }
     // Opening the item again must leave the text that is read as it was.
-    statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: copyOf("Ol", "todo") } });
-    expect((await update({ naturalKey: KEY, status: "todo" })).value.error).toEqual(NOT_CONFIRMED);
+    for (const now of [copyOf("Ol", "todo"), copyOf("", "todo"), copyOf("Old", "done")]) {
+      const writes = statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: now } });
+      expect((await update({ naturalKey: KEY, status: "todo" })).value.error).toEqual(NOT_CONFIRMED);
+      const again = (await update({ naturalKey: KEY, status: "todo" })).value.error;
+      expect(again).toEqual(now === copyOf("Old", "done") ? NOT_THE_BLOCK : COPY_DIFFERS);
+      expect(writes).toHaveLength(1);
+    }
+    // So must a new title or date, also when that call is repeated.
+    for (const fields of [{ title: "New" }, { dueDate: "2026-07-20" }, { startDate: "2026-07-11" }]) {
+      for (const now of [copyOf(""), "Old"]) {
+        const writes = statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: now } });
+        expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual(NOT_CONFIRMED);
+        expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual(COPY_DIFFERS);
+        expect(writes).toHaveLength(1);
+      }
+    }
+    // A repeated call on a good copy is no change, whatever a person wrote.
+    const byHand = `<p>1 &lt; 2 &amp; <strong>more</strong></p><p>at&nbsp;home</p>${DONE}<p>below</p>`;
+    const good = `1 < 2 & more\nat\u00a0home\n${copyOf("").trim()}\nbelow`;
+    const none = statefulPlane(holding(byHand.replace("done", "todo"), { [copy]: good.replace("done", "todo") }));
+    for (const fields of [{ status: "todo" }, { title: "Build the thing" }, { dueDate: "2026-07-12" }]) expect((await update({ naturalKey: KEY, ...fields })).value.updated).toBe(false);
+    expect(none).toEqual([]);
+    // An item without the block of this connector is not compared.
+    statefulPlane(holding("<p>by hand</p>", { [copy]: "another text" }));
+    expect((await update({ naturalKey: KEY, title: "Build the thing" })).value.updated).toBe(false);
+    // Nor does a copy that joins the lines stop a call that changes no text.
+    statefulPlane(holding(byHand, { [copy]: good.replace(/\n/g, "") }));
+    expect((await update({ naturalKey: KEY, title: "Build the thing" })).value.updated).toBe(false);
     // The same words with other line breaks are the same text, now and when repeated.
     const writes = statefulPlane(holding(html, { [copy]: copyOf("Old") }), { sets: { [copy]: copyOf("New <1> & 2") } });
     expect((await update({ naturalKey: KEY, body: "New\n\n\n<1>\u00a0& 2" })).value.updated).toBe(true);
