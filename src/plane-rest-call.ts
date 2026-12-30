@@ -113,7 +113,7 @@ export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
 /**
  * Ask Plane with exactly this configuration and PAT, whatever is stored.
  * Throws when Plane does not answer with a list of work items. A redirect is not
- * followed: the answer has to come from the address that was given.
+ * followed and counts as no answer: it has to come from the address that was given.
  *
  * SECRET BOUNDARY: the messages are fixed labels and the HTTP status. The text of
  * a failed fetch can repeat a header, and the body of an answer is not ours.
@@ -125,8 +125,8 @@ export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pa
     list = await pinnedInstance.run({ config, pat, request }, () => planeRest("GET", PLANE_PROBE_PATH));
   } catch (err) {
     const status = err instanceof PlaneRestError ? err.status : 0;
-    if (status === 0) throw new PlaneRestError(0, "upstream fetch failed (network/timeout)");
-    if (status >= 300) throw new PlaneRestError(status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${status}`);
+    if (status === 0 || (status >= 300 && status < 400)) throw new PlaneRestError(0, "upstream fetch failed (network/timeout)");
+    if (status >= 400) throw new PlaneRestError(status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${status}`);
   }
   const rows = Array.isArray(list) ? list : (list as { results?: unknown } | null | undefined)?.results;
   if (!Array.isArray(rows) || !rows.every((row) => typeof row?.id === "string")) {

@@ -299,13 +299,14 @@ describe("connectPlaneAction asks Plane before it stores", () => {
   });
 
   const refused = (status: number) => `Plane REST GET /work-items/?per_page=1 -> HTTP ${status}`;
+  const NOT_REACHED = "upstream fetch failed (network/timeout)";
   const NO_LIST = "failed to parse Plane REST response as JSON";
   // Every answer repeats the token, so a message or a field that carries the answer shows it.
   it.each<[string, () => Response, string]>([
     ["401", () => new Response("entered-token", { status: 401 }), refused(401)],
     ["403", () => new Response("entered-token", { status: 403 }), refused(403)],
     ["404", () => new Response("entered-token", { status: 404 }), refused(404)],
-    ["302 to another address", () => new Response("entered-token", { status: 302, headers: { location: "https://other.example.com/" } }), refused(302)],
+    ["302 to another address", () => new Response("entered-token", { status: 302, headers: { location: "https://other.example.com/" } }), NOT_REACHED],
     ["503", () => new Response("entered-token", { status: 503 }), refused(503)],
     ["a page that is no JSON", () => new Response("entered-token", { status: 200 }), NO_LIST],
     ["an empty page", () => new Response("", { status: 200 }), NO_LIST],
@@ -318,7 +319,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       () => {
         throw new TypeError("entered-token is an invalid header value");
       },
-      "upstream fetch failed (network/timeout)",
+      NOT_REACHED,
     ],
   ])("%s stores nothing, and the refusal does not repeat the token", async (_what, answer, message) => {
     const { deps, saved } = makeDeps({ loadInstanceConfig: async () => STORED });
