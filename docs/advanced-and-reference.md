@@ -67,9 +67,8 @@ project; an unknown input field is refused:
   there; the status block stays. White space at its start and end is removed.
   `status` can only be `todo`, which opens a closed item again; an item in the
   backlog, in progress or blocked is refused. A new `body` or `status` is refused,
-  and nothing is written, when the start or the end mark of the status block is
-  missing, is there twice or is not as this connector wrote it, or when its status
-  cannot be told. The title and the dates can still be changed then. Dependencies,
+  and nothing is written, when the status block is missing, is there twice, was
+  changed by hand, or is not the one whose status every tool reads. The title and the dates can still be changed then. Dependencies,
   assignees and comments are not changed. A date cannot be removed. A `title` or
   `body` that holds one of the markers this connector uses itself, that of the
   trigger items included, is refused. No field to change, a day that does not exist

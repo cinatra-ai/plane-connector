@@ -781,31 +781,25 @@ function isThereOnce(text: string, part: string): boolean {
   return text.split(part).length === 2;
 }
 
-/** The metadata block in the stored HTML, from the paragraph of its start mark to
- *  the one of its end mark, with its status. Found by plain search: each mark is
- *  there exactly once, as a paragraph of its own, and one status stands between
- *  them as this connector writes it. Null otherwise; the block is then never
- *  touched. Everything else in it stays as it is stored. */
-function findWrittenBlock(html: string): { start: number; end: number; status: PmWorkItemStatusLocal } | null {
-  const paragraphOf = (mark: string) => {
-    if (!isThereOnce(html, mark)) return null;
-    const at = html.indexOf(mark);
-    const opening = PARAGRAPH_STARTS.find((start) => html.slice(0, at).endsWith(start));
-    const end = at + mark.length + "</p>".length;
-    return opening && html.slice(0, end).endsWith("</p>") ? { start: at - opening.length, end } : null;
-  };
-  const first = paragraphOf(META_OPEN);
-  const last = paragraphOf(META_CLOSE);
-  if (!first || !last || last.start < first.end) return null;
-  const inner = html.slice(first.end, last.start);
-  const status = WORK_ITEM_STATUSES.find((known) => inner.includes(statusLine(known)));
-  if (!status || !isThereOnce(inner, META_STATUS_LABEL)) return null;
-  return { start: first.start, end: last.end, status };
-}
-
-/** The status in the block as it stands in its paragraph. */
-function statusLine(status: PmWorkItemStatusLocal): string {
-  return `>${META_STATUS_LABEL} ${status}</p>`;
+/** The metadata block as it is stored, when the block every tool reads and the one
+ *  in the stored HTML are surely the same: each mark is there exactly once in both,
+ *  the status was really read, and the HTML holds, exactly once and to the letter,
+ *  the paragraphs this connector writes for the status and dependencies that were
+ *  read. Null otherwise; the block is then never touched. */
+function findWrittenBlock(raw: PlaneWorkItem): { html: string; status: PmWorkItemStatusLocal } | null {
+  const html = raw.description_html ?? "";
+  const read = readDescription(raw);
+  if (![META_OPEN, META_CLOSE].every((mark) => isThereOnce(html, mark) && isThereOnce(read, mark))) return null;
+  const blockText = extractMetaBlockText(read) ?? "";
+  const status = parseMetaStatus(blockText);
+  if (!status) return null;
+  const text = composeMetaBlock(status, parseMetaDeps(blockText));
+  // Plane's editor also drops the space at the end of an empty list of dependencies.
+  const forms = [text, text.replace(`${META_DEPS_LABEL} \n`, `${META_DEPS_LABEL}\n`)].flatMap((form) =>
+    PARAGRAPH_STARTS.map((start) => textToHtml(form).replaceAll("<p>", start)),
+  );
+  const written = forms.find((form) => isThereOnce(html, form));
+  return written ? { html: written, status } : null;
 }
 
 /** The new stored HTML for a new text or status `todo`, or null when it is there
@@ -813,11 +807,10 @@ function statusLine(status: PmWorkItemStatusLocal): string {
  *  status changes. Plane puts one <div> around several paragraphs and stores a
  *  no-break space as `&nbsp;`, so a new text is sent like that: the answer can then
  *  be compared letter by letter. */
-function nextDescription(raw: PlaneWorkItem, current: PmWorkItemLocal, fields: PmWorkItemFieldsLocal): string | null {
+function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): string | null {
   const html = raw.description_html ?? "";
-  const found = findWrittenBlock(html);
-  // The status every tool reads must be that of the block, or another one is read.
-  if (!found || found.status !== current.status) {
+  const found = findWrittenBlock(raw);
+  if (!found) {
     throw new PlaneWorkStoreError(
       "conflict",
       `the status block in the text of work item ${raw.id} is missing or not as this connector wrote it; nothing was changed`,
@@ -830,8 +823,8 @@ function nextDescription(raw: PlaneWorkItem, current: PmWorkItemLocal, fields: P
       `work item ${raw.id} is not closed (its status is ${found.status}); status todo only opens a closed item again; nothing was changed`,
     );
   }
-  const block = html.slice(found.start, found.end).replace(statusLine(found.status), statusLine(status));
-  let next = html.slice(0, found.start) + block + html.slice(found.end);
+  const block = found.html.replace(`${META_STATUS_LABEL} ${found.status}</p>`, `${META_STATUS_LABEL} ${status}</p>`);
+  let next = html.split(found.html).join(block);
   if (fields.body !== undefined) {
     // Line breaks are sent as Plane keeps them: one "\n" each.
     const text = fields.body.replace(/\r\n?/g, "\n").trim();
@@ -884,7 +877,7 @@ function fieldsPatch(
     body.name = composeTitle(fields.title, current.naturalKey);
   }
   if (fields.body !== undefined || fields.status !== undefined) {
-    const next = nextDescription(raw, current, fields);
+    const next = nextDescription(raw, fields);
     if (next !== null) body.description_html = next;
   }
   return body;
@@ -893,7 +886,7 @@ function fieldsPatch(
 /** Whether Plane holds the description it should after a write: letter by letter
  *  the one that was `sent`, or without one everything it held before, its plain
  *  copies too. Plane makes those anew from a sent text, so then they only must not
- *  be gone, and every tool must read the status that was sent. */
+ *  be gone or blank, and what every tool reads must be the block that was sent. */
 function isDescriptionConfirmed(before: PlaneWorkItem, after: PlaneWorkItem, sent: unknown): boolean {
   const same = (one: string | null | undefined, other: string | null | undefined) => (one ?? "") === (other ?? "");
   const copies = ["description_stripped", "description"] as const;
@@ -902,8 +895,8 @@ function isDescriptionConfirmed(before: PlaneWorkItem, after: PlaneWorkItem, sen
   }
   return (
     after.description_html === sent &&
-    copies.every((copy) => !before[copy] || Boolean(after[copy])) &&
-    toWorkItem(after).status === findWrittenBlock(sent)?.status
+    copies.every((copy) => !before[copy]?.trim() || Boolean(after[copy]?.trim())) &&
+    findWrittenBlock(after) !== null
   );
 }
 

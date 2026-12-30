@@ -1790,6 +1790,15 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["the status in an attribute only", DONE.replace("status: done", '<a title="status: done">done</a>')],
     ["another space in the status", DONE.replace("status: done", "status:&nbsp;done")],
     ["the fields in one paragraph", DONE.replace("</p><p>deps", "<br>deps")],
+    ["a word before the status in its paragraph", DONE.replace("status: done", "was status: done")],
+    ["a sign that ends a tag before the status", DONE.replace("status: done", "x>status: done")],
+    ["a bold word before the status", DONE.replace("status: done", "<b>x</b>status: done")],
+    ["a word before the dependencies", DONE.replace("deps: ", "x deps: ")],
+    ["a line of a person between its marks", DONE.replace("<p>deps", "<p>by hand</p><p>deps")],
+    ["paragraphs of both forms", DONE.replace("<p>status", `${EDITED}status`)],
+    ["a second, partly bold block with the same status and other dependencies",
+      `${DONE}${DONE.replace("proj1/plan", "proj1/other").replace(/cinatra-work-store/g, "<b>cinatra-work-store</b>")}`],
+    ["a partly bold block that is the same, before it", `${DONE.replace(/cinatra-work-store/g, "<b>cinatra-work-store</b>")}${DONE}`],
     ["a second, partly bold block that every tool reads", `${DONE}${block("blocked").replace(/cinatra-work-store/g, "<b>cinatra-work-store</b>")}`],
   ])("a new body and status todo are refused on an item with %s, with no write (cinatra#7957)", async (_what, html) => {
     const writes = statefulPlane(holding(`<div><p>Old</p><p></p>${html}</div>`));
@@ -1801,11 +1810,36 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     expect((await update({ naturalKey: KEY, title: "New", dueDate: "2026-07-20" })).value.updated).toBe(true);
   });
 
-  it("a body and status are refused when Plane's plain copy reads as another status, with no write (cinatra#7957)", async () => {
-    const writes = statefulPlane(holding(`<p>Old</p><p></p>${DONE}`, { description_stripped: "Old[cinatra-work-store]status: donedeps: proj1/plan[/cinatra-work-store]" }));
+  it.each<[string, string, string]>([
+    ["reads as no known status", "done", "Old[cinatra-work-store]status: donedeps: proj1/plan[/cinatra-work-store]"],
+    ["has a status that cannot be read, beside one that is the default", "backlog", "Old\n[cinatra-work-store]\nstatus: ?\ndeps: proj1/plan\n[/cinatra-work-store]"],
+    ["has another status", "done", "Old\n[cinatra-work-store]\nstatus: todo\ndeps: proj1/plan\n[/cinatra-work-store]"],
+    ["has other dependencies", "done", "Old\n[cinatra-work-store]\nstatus: done\ndeps: proj1/other\n[/cinatra-work-store]"],
+    ["has no block", "done", "Old"],
+    ["has the block twice", "done", "[cinatra-work-store]\nstatus: done\ndeps: proj1/plan\n[/cinatra-work-store]\n".repeat(2)],
+  ])("a body and status are refused when Plane's plain copy %s, with no write (cinatra#7957)", async (_what, status, copy) => {
+    const writes = statefulPlane(holding(`<p>Old</p><p></p>${block(status)}`, { description_stripped: copy }));
     for (const fields of [{ body: "New" }, { status: "todo" }]) expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual(NOT_THE_BLOCK);
     expect(writes).toEqual([]);
   });
+
+  it.each(["[cinatra-work-store]", "[/cinatra-work-store]"])("a body and status are refused when only the rich text holds a second %s, with no write (cinatra#7957)", async (mark) => {
+    const copy = "[cinatra-work-store]\nstatus: done\ndeps: proj1/plan\n[/cinatra-work-store]";
+    const writes = statefulPlane(holding(`<p>see ${mark}</p>${DONE}`, { description_stripped: copy }));
+    for (const fields of [{ body: "New" }, { status: "todo" }]) expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual(NOT_THE_BLOCK);
+    expect(writes).toEqual([]);
+  });
+
+  it.each([["<p>", " "], [EDITED, " "], ["<p>", ""], [EDITED, ""]])(
+    "an item without dependencies gets a new text and status, paragraphs %s, end of the list %j (cinatra#7957)",
+    async (start, end) => {
+      const held = (status: string) => block(status, start).replace(" proj1/plan", end);
+      const writes = statefulPlane(holding(`<div><p>Old</p><p></p>${held("done")}</div>`));
+      const { value } = await update({ naturalKey: KEY, body: "New", status: "todo" });
+      expect(writes.map((w) => w.body)).toEqual([{ description_html: `<div><p>New</p><p></p>${held("todo")}</div>` }]);
+      expect(value).toMatchObject({ updated: true, item: { body: "New", status: "todo", dependsOn: [] } });
+    },
+  );
 
   // Breaks if anything but the same letters counts as the same description.
   const CHANGES: Array<[string, (html: string) => string]> = [
@@ -1846,14 +1880,19 @@ describe("plane_work_item_update (cinatra#6285)", () => {
   it.each(["description_stripped", "description"])("a lost or changed plain copy (%s) is not confirmed (cinatra#7957)", async (copy) => {
     const html = `<p>Old</p><p></p>${DONE}`;
     const text = "Old\n\n[cinatra-work-store]\nstatus: done\ndeps: proj1/plan\n[/cinatra-work-store]";
-    for (const now of ["", null, `${text} `]) {
+    for (const now of ["", null, " \n\u00a0", `${text} `]) {
       statefulPlane(holding(html, { [copy]: text }), { sets: { [copy]: now } });
       expect((await update({ naturalKey: KEY, title: "New" })).value.error).toEqual(NOT_CONFIRMED);
     }
     for (const fields of [{ status: "todo" }, { body: "New" }]) {
-      statefulPlane(holding(html, { [copy]: text }), { sets: { [copy]: null } });
-      expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual(NOT_CONFIRMED);
+      for (const now of [null, "", " \n\u00a0"]) {
+        statefulPlane(holding(html, { [copy]: text }), { sets: { [copy]: now } });
+        expect((await update({ naturalKey: KEY, ...fields })).value.error).toEqual(NOT_CONFIRMED);
+      }
     }
+    // Nor is a copy that every tool reads and that has other dependencies.
+    statefulPlane(holding(html, { [copy]: text }), { sets: { [copy]: text.replace("proj1/plan", "proj1/other") } });
+    expect((await update({ naturalKey: KEY, body: "New" })).value.error).toEqual(NOT_CONFIRMED);
     // A copy that still says "done" is what every tool reads, so the item is not open.
     statefulPlane(holding(html, { [copy]: text }));
     expect((await update({ naturalKey: KEY, status: "todo" })).value.error).toEqual(NOT_CONFIRMED);
