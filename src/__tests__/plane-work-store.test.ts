@@ -1794,6 +1794,15 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     });
   });
 
+  // Breaks if the other item is read any further before its id is compared.
+  it.each(CHANGES)("another id at that read of %o is reported also when the other item has no readable title (cinatra#7957)", async (fields) => {
+    planeAnswers({ read: () => jsonResponse(200, { id: "wi-8", name: 7 }) });
+    await expect(direct(fields)).rejects.toMatchObject({
+      code: "write_verification",
+      message: "Plane does not hold work item wi-9 as it should after the change: id",
+    });
+  });
+
   // Breaks if the caller is not told that Plane accepted the change.
   it.each(CHANGES.flatMap((fields) => [[503, fields] as const, [404, fields] as const]))("a read that answers %i after an accepted write of %o is write_verification (cinatra#7957)", async (status, fields) => {
     planeAnswers({ read: () => jsonResponse(status, {}) });

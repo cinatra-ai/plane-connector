@@ -49,7 +49,7 @@ const DEFAULT_TOKEN_LABEL = "cinatra-connector";
 /** Strip trailing "/" from a URL, in LINEAR time. A regex like `/\/+$/` is a
  *  polynomial-ReDoS hazard on adversarial input (CodeQL js/polynomial-redos), so
  *  scan the tail directly instead. */
-function trimTrailingSlashes(s: string): string {
+export function trimTrailingSlashes(s: string): string {
   let end = s.length;
   while (end > 0 && s.charCodeAt(end - 1) === 47 /* "/" */) end -= 1;
   return s.slice(0, end);

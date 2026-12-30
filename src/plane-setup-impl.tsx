@@ -24,8 +24,9 @@
 // POST /api/users/api-tokens/), the base URL, and the workspace slug + project
 // id (explicit mapping, never implicitly derived). `connectPlaneAction` encrypts
 // the PAT via the host secretsCodec (never plaintext) and persists it through
-// the already-wired saveInstanceConfig. On update, leaving the token field blank
-// keeps the stored token. The page reflects connected / not-connected state from
+// the already-wired saveInstanceConfig, once Plane has answered. On update, leaving
+// the token field blank keeps the stored token while the base URL stays the same.
+// The page reflects connected / not-connected state from
 // the persisted instance config; after a save the App-Router form action
 // re-renders this server component, so the state updates in place.
 

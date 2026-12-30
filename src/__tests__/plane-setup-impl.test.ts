@@ -203,6 +203,31 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
     expect(html).toContain("API token");
   });
 
+  // Breaks if any part of the token is shown, in the summary or in the form: the
+  // page may not differ for two instances that differ in the token only. The two
+  // tokens have no sign in common, so no shared part of them can go unnoticed.
+  it("the page is the same whatever the stored token is", async () => {
+    const shownOf = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(shownOf);
+      if (typeof node === "function") return "function";
+      if (!React.isValidElement(node)) return node;
+      const props = node.props as Record<string, unknown>;
+      if ("instance" in props) return shownOf((node.type as (p: object) => unknown)(props));
+      return Object.entries(props).map(([name, value]) => [name, shownOf(value)]);
+    };
+    const pageFor = async (token: string) => {
+      const deps = buildDeps({ ...INSTANCE, encryptedPat: { ciphertext: token.replaceAll("a", "c"), iv: token.replaceAll("a", "d") } });
+      deps.secretsCodec.decryptSecret = () => token;
+      registerPlaneConnector(deps);
+      return JSON.stringify(shownOf(await PlaneConnectorSetupImpl()));
+    };
+    // As long as real tokens, of different length and without a common sign.
+    const page = await pageFor("1a".repeat(21));
+    expect(page).toContain("Stored (encrypted)");
+    expect(page).toContain('["name","apiToken"]');
+    expect(await pageFor("2b".repeat(25))).toBe(page);
+  });
+
   it("Help tab content is read-only (no <form>, no Save action) and covers the setup how-to", async () => {
     const panels = await getContentPanels(null);
     const helpPanel = panels.get("help")!;
