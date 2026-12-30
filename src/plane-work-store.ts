@@ -198,11 +198,24 @@ type PlaneWorkItem = {
 // (its sentinels are plain text inside <p>/<div>, so tag-stripping recovers them).
 // Deterministic + total.
 function stripHtmlToText(html: string | null | undefined): string {
-  return htmlLines(html).trim();
-}
-/** The same text with the start of its first line as it stands. */
-function htmlLines(html: string | null | undefined): string {
   if (!html) return "";
+  return linesWithoutTags(html)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    // Decode &amp; LAST — it is the exact inverse of textToHtml, which escapes `&`
+    // first. Decoding it FIRST would double-decode literal user text: a body that
+    // literally contains "&lt;" is escaped on write to "&amp;lt;", and an
+    // amp-first pass would turn it back into "<". Amp-last makes textToHtml ->
+    // stripHtmlToText a faithful round-trip for `&`, `<`, `>` AND for entity-like
+    // literal text a caller may have typed.
+    .replace(/&amp;/gi, "&")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+/** The text between the tags, one line for each paragraph, its entities as they stand. */
+function linesWithoutTags(html: string): string {
   // Block-level tags -> a newline (so paragraph structure survives the strip).
   let text = html.replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?\s*>/gi, "\n");
   // Remove every remaining tag, repeating to a FIXPOINT. A single pass can be
@@ -215,19 +228,7 @@ function htmlLines(html: string | null | undefined): string {
     prev = text;
     text = text.replace(/<[^>]+>/g, "");
   }
-  return text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    // Decode &amp; LAST — it is the exact inverse of textToHtml, which escapes `&`
-    // first. Decoding it FIRST would double-decode literal user text: a body that
-    // literally contains "&lt;" is escaped on write to "&amp;lt;", and an
-    // amp-first pass would turn it back into "<". Amp-last makes textToHtml ->
-    // stripHtmlToText a faithful round-trip for `&`, `<`, `>` AND for entity-like
-    // literal text a caller may have typed.
-    .replace(/&amp;/gi, "&")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n");
+  return text;
 }
 /** Recover the connector's plain-text description. Prefer a NON-EMPTY
  *  provider-plain field (some Plane builds still emit `description_stripped` /
@@ -803,6 +804,80 @@ const STATUS_LINES = new RegExp(
   `${P}\\[cinatra-work-store\\]</p>${P}status: (backlog|todo|in_progress|blocked|done|cancelled)</p>`,
 );
 
+/** The names of the characters U+00A0 to U+00FF in their order. */
+const LATIN_NAMES =
+  `nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2
+   sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc
+   Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve
+   Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute
+   acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde
+   ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml`.split(/\s+/);
+
+/** Other names as `name=code`: every name of an ASCII sign, and the usual ones of
+ *  typography. */
+const OTHER_NAMES =
+  `Tab=9 NewLine=a excl=21 num=23 dollar=24 percnt=25 lpar=28 rpar=29 ast=2a midast=2a plus=2b comma=2c
+   period=2e sol=2f colon=3a semi=3b equals=3d quest=3f commat=40 lbrack=5b lsqb=5b bsol=5c rbrack=5d
+   rsqb=5d Hat=5e UnderBar=5f lowbar=5f DiacriticalGrave=60 grave=60 lbrace=7b lcub=7b VerticalLine=7c
+   verbar=7c vert=7c rbrace=7d rcub=7d OElig=152 oelig=153 Scaron=160 scaron=161 Yuml=178 fnof=192
+   circ=2c6 tilde=2dc ensp=2002 emsp=2003 thinsp=2009 zwnj=200c zwj=200d lrm=200e rlm=200f ndash=2013
+   mdash=2014 lsquo=2018 rsquo=2019 sbquo=201a ldquo=201c rdquo=201d bdquo=201e dagger=2020 Dagger=2021
+   bull=2022 hellip=2026 permil=2030 prime=2032 Prime=2033 lsaquo=2039 rsaquo=203a oline=203e
+   frasl=2044 euro=20ac trade=2122 larr=2190 uarr=2191 rarr=2192 darr=2193 harr=2194 minus=2212
+   infin=221e asymp=2248 ne=2260 le=2264 ge=2265 AMP=26 LT=3c GT=3e QUOT=22 COPY=a9 REG=ae amp=26 lt=3c
+   gt=3e quot=22 apos=27`;
+
+const ENTITIES = new Map<string, string>([
+  ...LATIN_NAMES.map((name, i): [string, string] => [name, String.fromCodePoint(0xa0 + i)]),
+  ...OTHER_NAMES.split(/\s+/).map((entry): [string, string] => {
+    const [name = "", code = ""] = entry.split("=");
+    return [name, String.fromCodePoint(Number.parseInt(code, 16))];
+  }),
+]);
+
+/** The names that HTML reads without a semicolon too. */
+const OPEN_NAMES = [...LATIN_NAMES, ..."amp lt gt quot AMP LT GT QUOT COPY REG".split(" ")];
+
+/** The character with this number, as HTML reads it: 128 to 159 are the signs of
+ *  windows-1252, and a number of no character is U+FFFD. */
+function numberedCharacter(code: number): string {
+  if (code >= 0x80 && code <= 0x9f) return new TextDecoder("windows-1252").decode(Uint8Array.of(code));
+  if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return "\ufffd";
+  return String.fromCodePoint(code);
+}
+
+/** Text of an HTML with each entity as the character it shows, in one pass, so that
+ *  `&amp;#39;` stays the text `&#39;`. A name that is not known here gets U+FFFD before
+ *  it: it equals only itself, never what a copy says in its place. */
+function decodedText(text: string): string {
+  return text.replace(
+    /&(?:#(?:x([0-9a-f]+)|([0-9]+));?|([a-z][a-z0-9]*);?)/gi,
+    (entity: string, hex?: string, decimal?: string, name = "") => {
+      if (hex !== undefined) return numberedCharacter(Number.parseInt(hex, 16));
+      if (decimal !== undefined) return numberedCharacter(Number(decimal));
+      const closed = entity.endsWith(";");
+      const known = closed ? ENTITIES.get(name) : undefined;
+      if (known !== undefined) return known;
+      return closed || OPEN_NAMES.some((open) => name.startsWith(open)) ? `\ufffd${entity}` : entity;
+    },
+  );
+}
+
+/** What a stored HTML shows, one line for each paragraph. Every comparison and count
+ *  below asks this text. The parsers above keep their own reading. */
+function shownText(html: string | null | undefined): string {
+  return decodedText(linesWithoutTags(html ?? ""));
+}
+
+/** Whether two HTMLs have the same tags to the letter and the same characters between
+ *  them. Plane spells the entities of a text that it stores in its own way. */
+function sameHtml(one: string, other: string): boolean {
+  const [a, b] = [one, other].map((html) =>
+    JSON.stringify(html.split(/(<[^>]*>)/).map((part, i) => (i % 2 === 1 ? part : decodedText(part)))),
+  );
+  return a === b;
+}
+
 /** A whole text as it is compared: a no-break space is a space, and spaces at line
  *  ends, more than one empty line, and empty lines before and behind the text do not
  *  count. Spaces before a line do, also before the first one. */
@@ -815,7 +890,7 @@ function comparableText(text: string): string {
  *  stored HTML, from its first to its last character. The parsers of this file are
  *  not asked: they pass over what they do not know. */
 function plainCopiesAgree(raw: PlaneWorkItem): boolean {
-  const text = comparableText(htmlLines(raw.description_html));
+  const text = comparableText(shownText(raw.description_html));
   return [raw.description_stripped, raw.description].every((copy: unknown) => {
     return typeof copy !== "string" || !copy.trim() || comparableText(copy) === text;
   });
@@ -828,8 +903,8 @@ function plainCopiesAgree(raw: PlaneWorkItem): boolean {
 function storedStatus(raw: PlaneWorkItem): { lines: string; status: string } | null {
   const html = raw.description_html ?? "";
   const [lines, status] = STATUS_LINES.exec(html) ?? [];
-  // Asked of the text too: formatting inside a mark hides it in the HTML.
-  const oneBlock = [html, htmlLines(html)].every(
+  // Asked of the shown text too: formatting or an entity inside a mark hides it in the HTML.
+  const oneBlock = [html, shownText(html)].every(
     (held) => held.match(/\[\/?cinatra-work-store\]/g)?.join("") === META_OPEN + META_CLOSE,
   );
   return oneBlock && lines !== undefined && status !== undefined ? { lines, status } : null;
@@ -1115,10 +1190,12 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // Every named field, also one that the PATCH left out because it was there.
     if (fields.title !== undefined && back.name !== (patch.name ?? raw.name)) lost.push("title");
     if (fields.status !== undefined && (storedStatus(back)?.status !== fields.status || !plainCopiesAgree(back))) lost.push("status");
-    // The stored HTML to the letter, but for the one <div> that Plane puts around
-    // several paragraphs.
+    // The stored HTML with its tags to the letter, but for the one <div> that Plane puts
+    // around several paragraphs, and with the same characters in the text.
     const sent = patch.description_html;
-    if (sent !== undefined && ![sent, `<div>${sent}</div>`].includes(back.description_html ?? "")) lost.push("body");
+    if (typeof sent === "string" && ![sent, `<div>${sent}</div>`].some((html) => sameHtml(html, back.description_html ?? ""))) {
+      lost.push("body");
+    }
     if (back.id !== input.id) lost.push("id");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
