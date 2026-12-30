@@ -38,7 +38,8 @@ const connectSchema = z.object({
         // http on a private network, and the REST layer already accepts it
         // (plane-rest-call). Forcing https would break the documented
         // self-hosted path.
-        return url.protocol === "https:" || url.protocol === "http:";
+        // The REST path is appended to it, so a query or a fragment would swallow it.
+        return (url.protocol === "https:" || url.protocol === "http:") && !/[?#]/.test(value);
       } catch {
         return false;
       }

@@ -203,30 +203,27 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
     expect(html).toContain("API token");
   });
 
-  // Breaks if the form is filled with the token, or the summary shows a part of it.
-  it("Setup tab shows nothing of the stored token, neither in the field nor in the summary", async () => {
-    const stored = { ...INSTANCE, encryptedPat: { ciphertext: "stored-ciphertext", iv: "stored-iv" } };
-    const setupInner = (await getContentPanels(stored)).get("setup")!.children as React.ReactElement<object>;
-    const rendered = (setupInner.type as (p: object) => React.ReactElement)(setupInner.props);
-
-    const token = findAllOfType(rendered, Input)
-      .map((el) => el.props as Record<string, unknown>)
-      .find((props) => props.name === "apiToken")!;
-    expect(token.value).toBeUndefined();
-    expect(token.defaultValue).toBeUndefined();
-
-    let summary: React.ReactElement | undefined;
-    const find = (node: React.ReactNode): void => {
-      for (const el of childArray(node)) {
-        const props = el.props as { instance?: unknown; children?: React.ReactNode };
-        if (props.instance === stored) summary = (el.type as (p: object) => React.ReactElement)(props);
-        else find(props.children);
-      }
+  // Breaks if any part of the token is shown, in the summary or in the form: the
+  // page may not differ for two instances that differ in the token only.
+  it("the page is the same whatever the stored token is", async () => {
+    const shownOf = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(shownOf);
+      if (typeof node === "function") return "function";
+      if (!React.isValidElement(node)) return node;
+      const props = node.props as Record<string, unknown>;
+      if ("instance" in props) return shownOf((node.type as (p: object) => unknown)(props));
+      return Object.entries(props).map(([name, value]) => [name, shownOf(value)]);
     };
-    find(rendered);
-    const shown = JSON.stringify(summary);
-    expect(shown).toContain("Stored (encrypted)");
-    expect(shown).not.toMatch(/stored-ciphertext|stored-iv|plane_api_smoke_test_token/);
+    const pageFor = async (token: string) => {
+      const deps = buildDeps({ ...INSTANCE, encryptedPat: { ciphertext: `sealed-${token}`, iv: `iv-${token}` } });
+      deps.secretsCodec.decryptSecret = () => token;
+      registerPlaneConnector(deps);
+      return JSON.stringify(shownOf(await PlaneConnectorSetupImpl()));
+    };
+    const page = await pageFor("plane_api_1111aaaa");
+    expect(page).toContain("Stored (encrypted)");
+    expect(page).toContain('["name","apiToken"]');
+    expect(await pageFor("plane_api_22b")).toBe(page);
   });
 
   it("Help tab content is read-only (no <form>, no Save action) and covers the setup how-to", async () => {

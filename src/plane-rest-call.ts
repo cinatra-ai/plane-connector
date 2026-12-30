@@ -48,7 +48,7 @@ export class PlaneConfigError extends Error {
   }
 }
 
-type ResolvedPlaneInstance = { config: PlaneInstanceConfig; pat: string; signal?: AbortSignal };
+type ResolvedPlaneInstance = { config: PlaneInstanceConfig; pat: string; request?: Pick<RequestInit, "signal" | "redirect"> };
 
 // cinatra#6285: one tool call reads the configuration ONCE. Inside
 // `withPinnedPlaneInstance`, every `planeRest` call of that call uses the same
@@ -112,7 +112,8 @@ export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
 
 /**
  * Ask Plane with exactly this configuration and PAT, whatever is stored.
- * Throws when Plane does not answer with a list of work items.
+ * Throws when Plane does not answer with a list of work items. A redirect is not
+ * followed: the answer has to come from the address that was given.
  *
  * SECRET BOUNDARY: the messages are fixed labels and the HTTP status. The text of
  * a failed fetch can repeat a header, and the body of an answer is not ours.
@@ -120,15 +121,15 @@ export const PLANE_PROBE_PATH = "/work-items/?per_page=1";
 export async function assertPlaneInstanceAnswers(config: PlaneInstanceConfig, pat: string): Promise<void> {
   let list: unknown;
   try {
-    list = await pinnedInstance.run({ config, pat, signal: AbortSignal.timeout(15000) }, () =>
-      planeRest("GET", PLANE_PROBE_PATH),
-    );
+    const request = { signal: AbortSignal.timeout(15000), redirect: "manual" as const };
+    list = await pinnedInstance.run({ config, pat, request }, () => planeRest("GET", PLANE_PROBE_PATH));
   } catch (err) {
     const status = err instanceof PlaneRestError ? err.status : 0;
     if (status === 0) throw new PlaneRestError(0, "upstream fetch failed (network/timeout)");
     if (status >= 300) throw new PlaneRestError(status, `Plane REST GET ${PLANE_PROBE_PATH} -> HTTP ${status}`);
   }
-  if (!Array.isArray(list) && !Array.isArray((list as { results?: unknown } | null | undefined)?.results)) {
+  const rows = Array.isArray(list) ? list : (list as { results?: unknown } | null | undefined)?.results;
+  if (!Array.isArray(rows) || !rows.every((row) => typeof row?.id === "string")) {
     throw new PlaneRestError(200, "failed to parse Plane REST response as JSON");
   }
 }
@@ -159,7 +160,7 @@ export async function planeRest<T = unknown>(
   path: string,
   body?: Record<string, unknown>,
 ): Promise<T | null> {
-  const { config, pat, signal } = await resolveInstance();
+  const { config, pat, request } = await resolveInstance();
   const url = `${projectBase(config)}${path}`;
 
   const headers: Record<string, string> = {
@@ -176,7 +177,7 @@ export async function planeRest<T = unknown>(
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal,
+      ...request,
     });
   } catch (err) {
     throw new PlaneRestError(

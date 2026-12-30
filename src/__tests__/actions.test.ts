@@ -305,11 +305,14 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     ["401", () => new Response("entered-token", { status: 401 }), refused(401)],
     ["403", () => new Response("entered-token", { status: 403 }), refused(403)],
     ["404", () => new Response("entered-token", { status: 404 }), refused(404)],
+    ["302 to another address", () => new Response("entered-token", { status: 302, headers: { location: "https://other.example.com/" } }), refused(302)],
     ["503", () => new Response("entered-token", { status: 503 }), refused(503)],
     ["a page that is no JSON", () => new Response("entered-token", { status: 200 }), NO_LIST],
     ["an empty page", () => new Response("", { status: 200 }), NO_LIST],
     ["no content", () => new Response(null, { status: 204 }), NO_LIST],
     ["JSON without a list", () => new Response(JSON.stringify({ sent: "entered-token" }), { status: 200 }), NO_LIST],
+    ["a list with an empty entry", () => new Response(JSON.stringify({ results: [null] }), { status: 200 }), NO_LIST],
+    ["a list whose entry is no work item", () => new Response(JSON.stringify([{ id: "wi-1" }, { name: "x" }]), { status: 200 }), NO_LIST],
     [
       "a failed request",
       () => {
@@ -332,6 +335,32 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     expect(error?.cause).toBeUndefined();
     expect(saved).toEqual([]);
   });
+
+  it.each([{ results: [{ id: "wi-1", name: "x" }] }, [{ id: "wi-1" }], []])("the list %j is an answer", async (answer) => {
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(answer), { status: 200 }));
+    await connectPlaneAction(entered());
+    expect(saved).toHaveLength(1);
+  });
+
+  // Breaks if fetch follows a redirect by itself, with the token.
+  it("tells fetch not to follow a redirect", async () => {
+    registerPlaneConnector(makeDeps().deps);
+    await connectPlaneAction(entered());
+    expect(fetchMock.mock.calls.map(([, init]) => init.redirect)).toEqual(["manual"]);
+  });
+
+  it.each(["https://plane.example.com/#", "https://plane.example.com/#x", "https://plane.example.com?x=1", "https://plane.example.com/?"])(
+    "the address %s is refused, with no request and nothing stored",
+    async (baseUrl) => {
+      const { deps, saved } = makeDeps();
+      registerPlaneConnector(deps);
+      await expect(connectPlaneAction(entered({ baseUrl }))).rejects.toThrow("Enter a valid http(s) base URL");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(saved).toEqual([]);
+    },
+  );
 
   it("a Plane that does not answer in time stores nothing", async () => {
     const limit = new AbortController();
