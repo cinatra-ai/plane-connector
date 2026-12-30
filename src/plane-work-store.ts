@@ -53,12 +53,14 @@ import "server-only";
 //   - assignees   -> native Plane `assignees` (PENDING LIVE SMOKE; asserted).
 // The title + body are free-text the caller may not fill with the connector's
 // reserved tokens (rejected up front); a provider may normalize rich text, so
-// title/body are NOT read-after-write asserted. `version` derives from
+// title/body are NOT read-after-write asserted, except for a new title of
+// updateWorkItemFields. `version` derives from
 // `updated_at` when present, else a stable content hash — a best-effort,
 // NON-ATOMIC conflict detector (Plane REST has no If-Match), never a claim
 // primitive (W2's project LEASE + dispatch LEDGER are the real lock; this store
 // is single-writer per project per tick under that lease).
 
+import { TRIGGER_MARKER_PREFIX } from "./plane-connector";
 import { planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
 
 const PROVIDER_ID = "plane";
@@ -96,10 +98,11 @@ export type PmWorkItemDraftLocal = Omit<PmWorkItemLocal, "id" | "version">;
 export type PmWorkItemPatchLocal = Partial<
   Omit<PmWorkItemLocal, "id" | "naturalKey" | "version">
 >;
-/** The fields `updateWorkItemFields` may change (cinatra#6285). A field that is
- *  left out is not changed. Status, assignees and the description (body, status
- *  and dependencies) are not among them. */
+/** The fields `updateWorkItemFields` may change (cinatra#6285, cinatra#7957). A
+ *  field that is left out is not changed. Status, assignees and the description
+ *  (body, status and dependencies) are not among them. */
 export type PmWorkItemFieldsLocal = {
+  title?: string;
   startDate?: string;
   dueDate?: string;
 };
@@ -762,10 +765,38 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
+/** What a new title must have. The update tool asks this too, before any call. */
+export function hasLetterOrDigit(title: string): boolean {
+  return /[\p{L}\p{Nd}]/u.test(title);
+}
+
+const TITLE_MARKS = [...RESERVED_TOKENS, TRIGGER_MARKER_PREFIX];
+
+/** A new title without the white space around it. Refuses one without a letter or
+ *  digit, and one with a mark by which this connector finds its items. */
+function checkedNewTitle(value: string): string {
+  const title = value.trim();
+  if (!hasLetterOrDigit(title)) {
+    throw new PlaneWorkStoreError("validation", "title: expected at least one letter or digit");
+  }
+  const mark = TITLE_MARKS.find((one) => title.includes(one));
+  if (mark !== undefined) {
+    throw new PlaneWorkStoreError("validation", `title may not contain the connector-reserved token "${mark}"`);
+  }
+  return title;
+}
+
+/** Refuses an answer of Plane that is another item than the requested one. */
+function assertRequestedItem(raw: PlaneWorkItem, id: string): void {
+  if (raw.id === id) return;
+  throw new PlaneWorkStoreError("conflict", `Plane answered with another work item than ${id}; nothing was changed`);
+}
+
 /** The write body that changes `raw` to the named fields, holding only the
  *  Plane fields whose value differs. It never holds `description_html`, where
  *  the body, status and dependencies are kept and where a person may have
- *  written by hand, nor `assignees`. Refuses, before any write, a date that is
+ *  written by hand, nor `assignees`. Refuses, before any write, a new title when
+ *  the stored one holds words behind the key marker or another mark, a date that is
  *  not a calendar date and a due date that would be before the start date. */
 function fieldsPatch(
   raw: PlaneWorkItem,
@@ -786,6 +817,20 @@ function fieldsPatch(
   if (fields.startDate !== undefined && start !== (raw.start_date ?? null)) body.start_date = start;
   // NEVER due_date — only target_date (smoke-proven the due_date field is dropped).
   if (fields.dueDate !== undefined && due !== (raw.target_date ?? null)) body.target_date = due;
+  if (fields.title !== undefined && fields.title !== current.title) {
+    // What a person wrote behind the marker would be deleted. The marker of a
+    // trigger item stays too, or that item is no longer found.
+    if (
+      !raw.name?.trim().endsWith(markerFor(current.naturalKey)) ||
+      TITLE_MARKS.some((mark) => current.title.includes(mark))
+    ) {
+      throw new PlaneWorkStoreError(
+        "conflict",
+        `the title of work item ${raw.id} holds more than a title and its key marker; nothing was changed`,
+      );
+    }
+    body.name = composeTitle(fields.title, current.naturalKey);
+  }
   return body;
 }
 
@@ -913,14 +958,16 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
   },
 
   async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
-    // cinatra#6285: change ONLY the named dates. Unlike updateWorkItem, which
-    // rewrites the whole item, the PATCH holds only the dates whose value
+    // cinatra#6285: change ONLY the named fields. Unlike updateWorkItem, which
+    // rewrites the whole item, the PATCH holds only the fields whose value
     // differs, so a repeated call writes nothing.
-    const { fields } = input;
+    const fields = { ...input.fields };
+    if (fields.title !== undefined) fields.title = checkedNewTitle(fields.title);
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
     }
+    assertRequestedItem(raw, input.id);
     const current = toWorkItem(raw);
     // The key was matched on the search result. The item read here is the one
     // that would be written, so it must carry that key too.
@@ -932,6 +979,23 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     }
     const patch = fieldsPatch(raw, current, fields);
     if (Object.keys(patch).length === 0) return { item: current, updated: false };
+    if (patch.name !== undefined) {
+      // The new title takes the place of the one read above, so a title or a date
+      // that a person saved in between is not written over. NON-ATOMIC: Plane has no
+      // conditional write, so a change after this read is not noticed.
+      const live = await getRawById(input.id);
+      if (!live) {
+        throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
+      }
+      assertRequestedItem(live, input.id);
+      const held = (item: PlaneWorkItem) => JSON.stringify([item.name, item.start_date ?? null, item.target_date ?? null]);
+      if (held(live) !== held(raw)) {
+        throw new PlaneWorkStoreError(
+          "conflict",
+          `the title or a date of work item ${input.id} was changed meanwhile; nothing was changed`,
+        );
+      }
+    }
     await rest<PlaneWorkItem>("PATCH", `/work-items/${encodeURIComponent(input.id)}/`, patch);
 
     const back = await getRawById(input.id);
@@ -950,9 +1014,11 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       startDate: fields.startDate !== undefined ? toCalendarDate(fields.startDate) : (current.startDate ?? null),
       dueDate: fields.dueDate !== undefined ? toCalendarDate(fields.dueDate) : (current.dueDate ?? null),
     };
-    const lost = (["naturalKey", "startDate", "dueDate"] as const).filter(
+    const lost: string[] = (["naturalKey", "startDate", "dueDate"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
+    if (patch.name !== undefined && back.name !== patch.name) lost.push("title");
+    if (back.id !== input.id) lost.push("id");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",

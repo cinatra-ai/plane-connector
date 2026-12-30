@@ -57,13 +57,16 @@ project; an unknown input field is refused:
   States that it acts outward.
 - `plane_work_items_list` — list the items Cinatra manages in the project.
   States that it does not act outward.
-- `plane_work_item_update` — changes the start and due date of a work item,
-  named by its natural key. Only the dates given are changed, out of
-  `startDate` and `dueDate`. The title, the description (text, status,
+- `plane_work_item_update` — changes the title, start and due date of a work
+  item, named by its natural key. Only the fields given are changed, out of
+  `title`, `startDate` and `dueDate`. The description (text, status,
   dependencies), assignees and comments are not changed: text and dependencies
-  are changed in Plane itself. A date cannot be removed. No date to change, a
+  are changed in Plane itself. A date cannot be removed. No field to change, a
   day that does not exist and a due date before the start date are refused.
-  A call whose dates are already in place writes nothing (`updated: false`).
+  A new title needs a letter or digit and may not hold a mark this connector
+  reserves. It is refused when the stored title holds such a mark or words behind
+  its key marker.
+  A call whose values are already in place writes nothing (`updated: false`).
   The object may also be given as `itemJson`, so a flow step without a model can
   call it as a publishing step. States that it acts outward.
 - `plane_work_item_comment_add` — add a plain-text comment (not read as HTML)
@@ -78,6 +81,9 @@ key; an unknown or ambiguous key is refused before any write.
 
 One limit of an update: Plane compares start and due date only when one request
 carries both, so the connector compares a single given date with the stored one.
+Before a new title the connector reads the item once more and refuses the change
+when its title or a date is another one by then. Plane has no conditional write,
+so an edit saved after that read is not noticed.
 
 Every tool declares the five markings of the MCP standard: a title and whether
 it only reads, may overwrite, is safe to repeat and reaches an outside system.
