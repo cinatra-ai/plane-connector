@@ -118,13 +118,17 @@ function toCalendarDate(value: string | null | undefined): string | null {
   return day;
 }
 
+/** What every trigger item's title marker begins with. The tool that changes a
+ *  work item refuses it in a new title or text. */
+export const TRIGGER_MARKER_PREFIX = "[cinatra:";
+
 /** Stable, searchable marker embedded in the work-item title so a null-id
  *  upsert can find an item already created for the same runId (natural-key
  *  idempotency) and concurrent first-creates are discoverable + dedupable on
  *  Plane (the only cross-process coordination point we have without a host
  *  lock). */
 function runMarker(runId: string): string {
-  return `[cinatra:${runId}]`;
+  return `${TRIGGER_MARKER_PREFIX}${runId}]`;
 }
 
 /** Compose the Plane work-item title from the trigger fields. */
