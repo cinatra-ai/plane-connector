@@ -70,11 +70,11 @@ project; an unknown input field is refused:
   and nothing is written, when the status block is missing, is there twice, was
   changed by hand, or is not the one whose status every tool reads. The title and the dates can still be changed then. Dependencies,
   assignees and comments are not changed. A date cannot be removed. A `title` or
-  `body` that holds one of the markers this connector uses itself, that of the
+  `body` that holds one of the marks this connector uses itself, those of the
   trigger items included, is refused. No field to change, a day that does not exist
   and a due date before the start date are refused. A call whose values are already
-  in place writes nothing (`updated: false`); it is refused when Plane's plain copy,
-  which is read first, holds another text. After a write the item is read back,
+  in place writes nothing (`updated: false`); it is refused when one of the
+  plain copies that Plane returns is empty or holds another text. After a write the item is read back,
   and its description is compared letter by letter. Of a plain copy that Plane made
   anew, the text (white space aside) and the status block are compared. When it is not the same, the
   answer is an error which says that the change was saved but the description could

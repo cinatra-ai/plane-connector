@@ -49,6 +49,7 @@ import type {
   PmTaskRef,
 } from "@cinatra-ai/sdk-extensions";
 
+import { DISABLED_MARKER, TRIGGER_MARKER_PREFIX } from "./item-marks";
 import { planeRest, PlaneRestError } from "./plane-rest-call";
 
 const PROVIDER_ID = "plane";
@@ -118,10 +119,6 @@ function toCalendarDate(value: string | null | undefined): string | null {
   return day;
 }
 
-/** What every trigger item's title marker begins with. The tool that changes a
- *  work item refuses it in a new title or text. */
-export const TRIGGER_MARKER_PREFIX = "[cinatra:";
-
 /** Stable, searchable marker embedded in the work-item title so a null-id
  *  upsert can find an item already created for the same runId (natural-key
  *  idempotency) and concurrent first-creates are discoverable + dedupable on
@@ -144,7 +141,7 @@ function composeDescription(task: PmTriggerTask): string {
   if (task.cronExpression) parts.push(`cron: ${task.cronExpression}`);
   if (task.scheduledAt) parts.push(`scheduled: ${task.scheduledAt}`);
   if (task.timezone) parts.push(`tz: ${task.timezone}`);
-  if (task.enabled === false) parts.push("(trigger disabled)");
+  if (task.enabled === false) parts.push(DISABLED_MARKER);
   return parts.join("\n");
 }
 
@@ -196,9 +193,6 @@ function toTaskRef(item: PlaneWorkItem): PmTaskRef {
 // normalizes to `null` (never an empty string — the host's structural guard
 // wants string-or-null).
 // ---------------------------------------------------------------------------
-
-/** The disabled marker the upsert writes when `enabled === false`. */
-const DISABLED_MARKER = "(trigger disabled)";
 
 /** Known leading labels the description carries; used to bound a label's value
  *  so a flattened (space-joined) description doesn't swallow the next field. */

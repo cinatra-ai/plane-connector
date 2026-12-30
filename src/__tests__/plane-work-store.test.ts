@@ -19,6 +19,8 @@
 //   - listWorkItems EXHAUSTS pagination (follows the cursor).
 //   - comments create + read-back.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ITEM_MARKS } from "../item-marks";
+import { planeConnector } from "../plane-connector";
 import { planeWorkStore, PlaneWorkStoreError } from "../plane-work-store";
 import {
   planeWorkItemCreateHandler,
@@ -1607,6 +1609,40 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     });
   });
 
+  // Breaks if an assignee the write loses, adds or changes is reported as good.
+  it.each<[string, unknown, unknown, boolean]>([
+    ["one is lost", ["member-1", "member-2"], ["member-1"], false],
+    ["all are lost", ["member-1"], [], false],
+    ["the field is gone", ["member-1"], undefined, false],
+    ["one is new", [], ["member-1"], false],
+    ["one is another", ["member-1"], ["member-2"], false],
+    ["the order is another", ["member-1", "member-2"], ["member-2", "member-1"], true],
+    ["there is none", undefined, [], true],
+  ])("the assignees after a change of another field: %s (cinatra#7957)", async (_what, before, after, good) => {
+    for (const fields of [{ dueDate: "2026-07-20" }, { title: "New" }, { body: "New" }]) {
+      statefulPlane([storedItem({ assignees: before })], { sets: { assignees: after } });
+      const { value } = await update({ naturalKey: KEY, ...fields });
+      expect([fields, value.updated ?? value.error]).toEqual([
+        fields,
+        good ? true : { code: "write_verification", message: "Plane does not hold work item wi-9 as it should after the change: assignees" },
+      ]);
+    }
+  });
+
+  it("an item created with the mark of a disabled trigger in its title gets a new title (cinatra#7957)", async () => {
+    const items = [storedItem({ name: "Daily report (trigger disabled) [cinatra-work:proj1/build]" })];
+    const writes = statefulPlane(items);
+    expect((await update({ naturalKey: KEY, title: "Daily report" })).value.updated).toBe(true);
+    expect(writes.map((w) => w.body)).toEqual([{ name: "Daily report [cinatra-work:proj1/build]" }]);
+  });
+
+  it("a key with a blank in it is refused with the one message that fits (cinatra#7957)", async () => {
+    statefulPlane([storedItem()]);
+    expect((await update({ naturalKey: "a b", title: "New" })).value.error.message).toBe("naturalKey: 1 to 200 letters, digits and . _ : / - only, the first a letter or digit");
+    expect((await update({ naturalKey: "a/status:b", title: "New" })).value.error.message).toBe("naturalKey: may not contain a metadata label (status:, deps:)");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   // Breaks if a date that was not requested is not compared with the value read
   // before the write.
   it("a start date that was not requested and is lost by the write is write_verification", async () => {
@@ -1748,6 +1784,34 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     const { value } = await update({ naturalKey: KEY, ...fields });
     expect(value.error.code).toBe("validation");
     expect(value.error.message).toMatch(/connector-reserved token/);
+    expect(writes).toEqual([]);
+  });
+
+  // Breaks if a mark one of the two files writes is not in the list they share.
+  it("every mark the connector writes is refused in a new title and text, also with a line break in it (cinatra#7957)", async () => {
+    const written: Array<{ body: Record<string, unknown> }> = [];
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if ((init.method ?? "GET") === "GET") return jsonResponse(200, { results: [], next_page_results: false });
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      written.push({ body });
+      return jsonResponse(201, { id: "wi-1", ...body });
+    });
+    await planeConnector.upsertTriggerTask({ task: { runId: "r1", triggerType: "recurring", cronExpression: "0 9 * * 1", scheduledAt: null, timezone: "UTC", enabled: false }, existingTaskId: null } as never);
+    await planeWorkStore.createWorkItem({ item: { naturalKey: KEY, title: "Build", status: "todo", dependsOn: [], assigneeIds: [] } } as never).catch(() => undefined);
+    const texts = written.map(({ body }) => [body.name, body.description, body.description_html].join(" ").replace(/<[^>]*>/g, " ")).join(" ");
+    const marks = [...new Set(texts.match(/\[[^\]:]+[\]:]|\([^)]+\)/g))].sort();
+    expect(marks).toEqual(["(trigger disabled)", "[/cinatra-work-store]", "[cinatra-work-store]", "[cinatra-work:", "[cinatra:"]);
+    expect([...ITEM_MARKS].sort()).toEqual(marks);
+
+    const writes = statefulPlane([storedItem()]);
+    for (const mark of marks) {
+      for (const text of [mark, `Now ${mark} here`, `${mark.slice(0, 8)}\n${mark.slice(8)}`, mark.replace(" ", "\u00a0"), mark.replace(" ", "\n")]) {
+        for (const field of ["title", "body"]) {
+          const { value } = await update({ naturalKey: KEY, [field]: text });
+          expect([mark, value.error]).toEqual([mark, { code: "validation", message: `${field} may not contain the connector-reserved token "${mark}"` }]);
+        }
+      }
+    }
     expect(writes).toEqual([]);
   });
 
@@ -1902,6 +1966,19 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     }
   });
 
+  // The rich text after a change that does not name it: missing or null is another
+  // state than an empty text.
+  const RICH: Array<[string, unknown]> = [["missing", undefined], ["null", null], ["empty", ""], ["blank", " "], ["a text", "<p>Old</p>"], ["another text", "<p>New</p>"]];
+  it.each(RICH.flatMap(([before]) => RICH.map(([after]) => [before, after])))("the rich text %s before and %s after a new title or date (cinatra#7957)", async (before, after) => {
+    const [was, is] = [before, after].map((state) => new Map(RICH).get(state));
+    for (const fields of [{ title: "New" }, { startDate: "2026-07-11" }, { dueDate: "2026-07-20" }, { title: "New", dueDate: "2026-07-20" }]) {
+      const writes = statefulPlane([storedItem({ description_html: was })], { sets: { description_html: is } });
+      const { value } = await update({ naturalKey: KEY, ...fields });
+      expect([fields, value.updated ?? value.error]).toEqual([fields, (was ?? null) === (is ?? null) ? true : NOT_CONFIRMED]);
+      expect(writes).toHaveLength(1);
+    }
+  });
+
   // Breaks if the block in a plain copy is not looked at.
   it.each(["description_stripped", "description"])("a plain copy (%s) with another block is not confirmed (cinatra#7957)", async (copy) => {
     const html = `<p>Old</p><p></p>${DONE}`;
@@ -2050,6 +2127,7 @@ describe("plane_work_item_update (cinatra#6285)", () => {
     ["the marker twice", `Build the thing ${MARKER} ${MARKER}`],
     ["the marker of the status block", `Build [cinatra-work-store] ${MARKER}`],
     ["the marker of a trigger item", `Build [cinatra:run-1] ${MARKER}`],
+    ["the marks of a trigger item and of a disabled trigger", `Build [cinatra:run-1] (trigger disabled) ${MARKER}`],
     ["nothing but the marker", MARKER],
     ["no letter or digit before the marker", `\u200b ${MARKER}`],
     ["a fraction only before the marker", `\u00bd ${MARKER}`],

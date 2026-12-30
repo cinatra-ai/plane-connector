@@ -53,13 +53,14 @@ import "server-only";
 //   - assignees   -> native Plane `assignees` (PENDING LIVE SMOKE; asserted).
 // The title + body are free-text the caller may not fill with the connector's
 // reserved tokens (rejected up front); a provider may normalize rich text, so
-// title/body are NOT read-after-write asserted. `version` derives from
+// create, updateWorkItem and close do NOT assert title/body after a write;
+// updateWorkItemFields does (cinatra#7957). `version` derives from
 // `updated_at` when present, else a stable content hash — a best-effort,
 // NON-ATOMIC conflict detector (Plane REST has no If-Match), never a claim
 // primitive (W2's project LEASE + dispatch LEDGER are the real lock; this store
 // is single-writer per project per tick under that lease).
 
-import { TRIGGER_MARKER_PREFIX } from "./plane-connector";
+import { DISABLED_MARKER, ITEM_MARKS, META_CLOSE, META_OPEN, WORK_MARKER_PREFIX } from "./item-marks";
 import { planeRest, PlaneRestError, PlaneConfigError } from "./plane-rest-call";
 
 const PROVIDER_ID = "plane";
@@ -272,20 +273,13 @@ type PlaneCommentListResponse = { results?: PlaneComment[] } | PlaneComment[];
 
 // ── Marker + metadata helpers (smoke-safe authoritative channels) ──────────
 
-/** The work-store natural-key marker namespace prefix (DISTINCT from the trigger
- *  mirror's `[cinatra:` so the two seams never address the same Plane item). */
-const MARKER_PREFIX = "[cinatra-work:";
-/** Fenced, namespaced metadata block sentinels (survive Plane's
- *  description_stripped normalization — plain-text brackets, not markup). */
-const META_OPEN = "[cinatra-work-store]";
-const META_CLOSE = "[/cinatra-work-store]";
 /** Tokens the connector reserves for its own marker/metadata channels; a
  *  caller's title/body may not contain any of them (else they could inject or
  *  corrupt the authoritative metadata parse). Rejected before any write. */
-const RESERVED_TOKENS = [MARKER_PREFIX, META_OPEN, META_CLOSE];
+const RESERVED_TOKENS = [WORK_MARKER_PREFIX, META_OPEN, META_CLOSE];
 
 function markerFor(naturalKey: string): string {
-  return `${MARKER_PREFIX}${naturalKey}]`;
+  return `${WORK_MARKER_PREFIX}${naturalKey}]`;
 }
 
 function composeTitle(title: string, naturalKey: string): string {
@@ -305,20 +299,19 @@ function stripTitleMarker(name: string, naturalKey: string): string {
  *  authoritative metadata, or corrupt the body strip. Fail-closed, pre-write. */
 function assertNoReservedTokens(
   draft: { title?: string; body?: string | null },
-  tokens: readonly string[] = RESERVED_TOKENS,
+  findToken: (value: string) => string | undefined = (value) => RESERVED_TOKENS.find((tok) => value.includes(tok)),
 ): void {
   const fields: Array<[string, string]> = [
     ["title", draft.title ?? ""],
     ["body", draft.body ?? ""],
   ];
   for (const [field, value] of fields) {
-    for (const tok of tokens) {
-      if (value.includes(tok)) {
-        throw new PlaneWorkStoreError(
-          "validation",
-          `${field} may not contain the connector-reserved token "${tok}"`,
-        );
-      }
+    const tok = findToken(value);
+    if (tok !== undefined) {
+      throw new PlaneWorkStoreError(
+        "validation",
+        `${field} may not contain the connector-reserved token "${tok}"`,
+      );
     }
   }
 }
@@ -390,8 +383,8 @@ export function keyFitsMetaBlock(key: string): boolean {
  *  so `]`, `|` and white space are kept out of it. */
 export const NATURAL_KEY_FORM = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
 
-/** Whether `key` is a natural key: the one test for a key a caller names and for a
- *  key in a stored list of dependencies. */
+/** Whether `key` is a natural key. A key a caller names has to pass the same two
+ *  tests; each has its own message there. */
 export function isNaturalKey(key: string): boolean {
   return NATURAL_KEY_FORM.test(key) && keyFitsMetaBlock(key);
 }
@@ -461,9 +454,9 @@ function contentHash(item: PmWorkItemLocal): string {
 /** Recover the natural key from a Plane work-item title marker, or null. */
 function naturalKeyFromName(name: string | undefined): string | null {
   if (!name) return null;
-  const start = name.indexOf(MARKER_PREFIX);
+  const start = name.indexOf(WORK_MARKER_PREFIX);
   if (start === -1) return null;
-  const afterPrefix = start + MARKER_PREFIX.length;
+  const afterPrefix = start + WORK_MARKER_PREFIX.length;
   const end = name.indexOf("]", afterPrefix);
   if (end === -1) return null;
   const key = name.slice(afterPrefix, end);
@@ -781,8 +774,16 @@ async function patchToDraft(id: string, desired: PmWorkItemDraftLocal): Promise<
 
 // ── Changing named fields only (cinatra#6285) ───────────────────────────────
 
-/** A new title or text may not hold the marker of the trigger items either. */
-const TOKENS_NO_NEW_TEXT_HOLDS = [...RESERVED_TOKENS, TRIGGER_MARKER_PREFIX];
+function withoutWhiteSpace(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
+/** The first mark in a text, a mark of the trigger items too. White space does not
+ *  count: a plain copy of Plane can lose a line break between two parts of a mark. */
+function findItemMark(text: string): string | undefined {
+  const bare = withoutWhiteSpace(text);
+  return ITEM_MARKS.find((mark) => bare.includes(withoutWhiteSpace(mark)));
+}
 
 /** How a paragraph begins: as this connector writes it, and as Plane's own editor
  *  writes it back when a person edits the text. */
@@ -830,23 +831,24 @@ function textBesideBlock(read: string, block: WrittenBlock): string | null {
 
 const PLAIN_COPIES = ["description_stripped", "description"] as const;
 
-/** A plain copy of the description, or null when Plane left it out: whether it is
- *  there is asked apart from what it holds. One that is no text is read by no tool. */
-function plainCopy(raw: PlaneWorkItem, name: (typeof PLAIN_COPIES)[number]): string | null {
-  const copy: unknown = raw[name];
-  return typeof copy === "string" ? copy : null;
+/** The stored HTML or a plain copy of the description, or null when Plane left it
+ *  out: whether it is there is asked apart from what it holds. One that is no text
+ *  is read by no tool. */
+function storedText(raw: PlaneWorkItem, name: "description_html" | (typeof PLAIN_COPIES)[number]): string | null {
+  const text: unknown = raw[name];
+  return typeof text === "string" ? text : null;
 }
 
 /** The plain text of `name`, or of the stored HTML when that copy holds none. */
 function plainText(raw: PlaneWorkItem, name: (typeof PLAIN_COPIES)[number]): string {
-  const copy = plainCopy(raw, name);
+  const copy = storedText(raw, name);
   return copy?.trim() ? copy : stripHtmlToText(raw.description_html);
 }
 
 /** Whether two texts are the same but for white space: a plain copy of Plane can
  *  keep the line breaks in another way. */
 function isSameText(one: string | null | undefined, other: string | null | undefined): boolean {
-  return (one ?? "").replace(/\s+/g, "") === (other ?? "").replace(/\s+/g, "");
+  return withoutWhiteSpace(one ?? "") === withoutWhiteSpace(other ?? "");
 }
 
 /** The new stored HTML for a new text or status `todo`, or null when it is there
@@ -887,7 +889,7 @@ function nextDescription(raw: PlaneWorkItem, fields: PmWorkItemFieldsLocal): str
 function assertPlainCopiesAgree(raw: PlaneWorkItem): void {
   if (!findWrittenBlock(raw.description_html)) return;
   const stored = stripHtmlToText(raw.description_html);
-  if (PLAIN_COPIES.every((name) => isSameText(plainCopy(raw, name) ?? stored, stored))) return;
+  if (PLAIN_COPIES.every((name) => isSameText(storedText(raw, name) ?? stored, stored))) return;
   throw new PlaneWorkStoreError(
     "conflict",
     `a plain copy of the text of work item ${raw.id} does not hold what the item itself holds; nothing was changed`,
@@ -923,11 +925,12 @@ function fieldsPatch(
   if (fields.title !== undefined && fields.title !== current.title) {
     // Only a title in the form the connector writes is written anew: in any other
     // a person may have written something that the new title would delete. The
-    // marker of a trigger item stays too, or that item is no longer found.
+    // marker of a trigger item stays too, or that item is no longer found. The mark
+    // of a disabled trigger is read in the description only and stops no new title.
     if (
       !/[\p{L}\p{Nd}]/u.test(current.title) ||
       raw.name !== composeTitle(current.title, current.naturalKey) ||
-      TOKENS_NO_NEW_TEXT_HOLDS.some((token) => current.title.includes(token))
+      findItemMark(current.title.split(DISABLED_MARKER).join("")) !== undefined
     ) {
       throw new PlaneWorkStoreError(
         "conflict",
@@ -949,8 +952,8 @@ function fieldsPatch(
 /** Whether Plane holds the description it should after a write.
  *
  *  Without a text that was `sent`, the stored HTML and each plain copy must be as
- *  before, to the letter. With one, the stored HTML must be the sent one to the
- *  letter, and for each plain copy, whatever it was before:
+ *  before: left out or there, and to the letter. With one, the stored HTML must be
+ *  the sent one to the letter, and for each plain copy, whatever it was before:
  *
  *  | before          | after: left out | after: empty | after: filled        |
  *  |-----------------|-----------------|--------------|----------------------|
@@ -966,17 +969,14 @@ function isDescriptionConfirmed(
   body: string | null | undefined,
 ): boolean {
   if (typeof sent !== "string") {
-    return (
-      (after.description_html ?? "") === (before.description_html ?? "") &&
-      PLAIN_COPIES.every((name) => plainCopy(after, name) === plainCopy(before, name))
-    );
+    return (["description_html", ...PLAIN_COPIES] as const).every((name) => storedText(after, name) === storedText(before, name));
   }
   const blockBefore = findWrittenBlock(before.description_html);
   const blockSent = findWrittenBlock(sent);
   if (after.description_html !== sent || !blockBefore || !blockSent) return false;
   return PLAIN_COPIES.every((name) => {
-    const copy = plainCopy(after, name);
-    if (copy === null) return plainCopy(before, name) === null;
+    const copy = storedText(after, name);
+    if (copy === null) return storedText(before, name) === null;
     const beside = textBesideBlock(copy, blockSent);
     return beside !== null && isSameText(beside, body ?? textBesideBlock(plainText(before, name), blockBefore));
   });
@@ -1077,7 +1077,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
   async listWorkItems(): Promise<PmWorkItemLocal[]> {
     // EVERY cinatra-managed item in the project scope — exhausting pagination
     // (fail-closed) — mapped, dropping any that lost their marker.
-    const rows = await listAllByMarker(MARKER_PREFIX);
+    const rows = await listAllByMarker(WORK_MARKER_PREFIX);
     const out: PmWorkItemLocal[] = [];
     for (const raw of rows) {
       const item = toWorkItem(raw);
@@ -1110,7 +1110,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     // rewrites the whole item, the PATCH holds only the fields whose value
     // differs, so a repeated call writes nothing.
     const { fields } = input;
-    assertNoReservedTokens(fields, TOKENS_NO_NEW_TEXT_HOLDS);
+    assertNoReservedTokens(fields, findItemMark);
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
@@ -1149,6 +1149,7 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
       (field) => (landed[field] ?? null) !== expected[field],
     );
     if (back.name !== (patch.name ?? raw.name)) lost.push("title");
+    if (!sameSet(current.assigneeIds ?? [], landed.assigneeIds ?? [])) lost.push("assignees");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
         "write_verification",

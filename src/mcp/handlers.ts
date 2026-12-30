@@ -18,7 +18,7 @@ import {
 import {
   planeWorkStore,
   PlaneWorkStoreError,
-  isNaturalKey,
+  keyFitsMetaBlock,
   NATURAL_KEY_FORM,
   textToHtml,
   type PmWorkItemLocal,
@@ -159,7 +159,7 @@ export async function planeProjectsListHandler(): Promise<PlaneProject[]> {
 const NaturalKey = z
   .string()
   .regex(NATURAL_KEY_FORM, "1 to 200 letters, digits and . _ : / - only, the first a letter or digit")
-  .refine(isNaturalKey, "may not contain a metadata label (status:, deps:)");
+  .refine(keyFitsMetaBlock, "may not contain a metadata label (status:, deps:)");
 
 const CalendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "expected YYYY-MM-DD");
 
