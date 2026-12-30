@@ -23,9 +23,14 @@ import {
   type PlaneInstanceConfig,
 } from "../deps";
 
+/** When the settings that a test has stored were saved, and the mark that a form
+ *  opened with them carries: empty for a test without stored settings. */
+const SAVED_AT = "2020-01-01T00:00:00.000Z";
+let openedWith = "";
+
 function formData(fields: Record<string, string>): FormData {
   const fd = new FormData();
-  for (const [key, value] of Object.entries(fields)) fd.set(key, value);
+  for (const [key, value] of Object.entries({ openedWith, ...fields })) fd.set(key, value);
   return fd;
 }
 
@@ -37,6 +42,7 @@ function makeDeps(
   } = {},
 ): { deps: PlaneConnectorHostDeps; saved: PlaneInstanceConfig[] } {
   const saved: PlaneInstanceConfig[] = [];
+  if (overrides.loadInstanceConfig) openedWith = SAVED_AT;
   const deps: PlaneConnectorHostDeps = {
     secretsCodec: {
       encryptSecret:
@@ -56,6 +62,7 @@ const fetchMock = vi.fn();
 const list = () => new Response(JSON.stringify({ results: [] }), { status: 200 });
 
 beforeEach(() => {
+  openedWith = "";
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => list());
   vi.stubGlobal("fetch", fetchMock);
@@ -495,8 +502,44 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       stored = after;
       return list();
     });
-    await expect(connectPlaneAction(entered())).rejects.toThrow(CHANGED);
+    await expect(connectPlaneAction(entered({ openedWith: before?.updatedAt ?? "" }))).rejects.toThrow(CHANGED);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(saved).toEqual([]);
+  });
+
+  // Breaks if a form that shows older settings writes them over the newer ones.
+  it.each<[string, PlaneInstanceConfig | null, string | null]>([
+    ["other settings", STORED, "2019-12-31T00:00:00.000Z"],
+    ["no settings", STORED, ""],
+    ["settings that are gone", null, SAVED_AT],
+    ["settings it does not name", STORED, null],
+    ["settings it does not name, while none are stored", null, null],
+  ])("a form that was opened with %s is refused, with no request and nothing stored", async (_what, stored, mark) => {
+    const decryptSecret = vi.fn(() => "stored-token");
+    const { deps, saved } = makeDeps({ decryptSecret, loadInstanceConfig: async () => stored });
+    registerPlaneConnector(deps);
+    // Also values that no form can be saved with: they belong to the older settings.
+    for (const fields of [{ apiToken: "" }, { apiToken: "entered-token" }, { projectId: " " }, { baseUrl: "no address" }]) {
+      const form = entered({ projectId: "p-2", ...fields, openedWith: mark ?? "" });
+      if (mark === null) form.delete("openedWith");
+      await expect(connectPlaneAction(form)).rejects.toThrow(CHANGED);
+    }
+    expect(decryptSecret).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(saved).toEqual([]);
+  });
+
+  it("of two forms that were opened together only the first one is saved", async () => {
+    let stored = STORED;
+    const { deps, saved } = makeDeps({ loadInstanceConfig: async () => stored });
+    deps.saveInstanceConfig = async (config) => {
+      saved.push((stored = config));
+    };
+    registerPlaneConnector(deps);
+    await connectPlaneAction(entered({ baseUrl: "https://other.example.com" }));
+    await expect(connectPlaneAction(entered({ apiToken: "" }))).rejects.toThrow(CHANGED);
+    expect(saved).toMatchObject([{ baseUrl: "https://other.example.com" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   // Breaks if the settings are compared as text: the host answers from its memory or from the database.

@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 import { requireExtensionAction } from "@cinatra-ai/sdk-extensions";
-import { getPlaneDeps, type PlaneInstanceConfig } from "./deps";
+import { getPlaneDeps, settingsMark, type PlaneInstanceConfig } from "./deps";
 import { assertPlaneInstanceAnswers, decryptPlanePat, trimTrailingSlashes } from "./plane-rest-call";
 
 const PACKAGE_ID = "@cinatra-ai/plane-connector";
@@ -26,6 +26,9 @@ const PACKAGE_ID = "@cinatra-ai/plane-connector";
 // resolveInstance). A pre-existing instance therefore keeps its own instanceId
 // so a reused PAT envelope stays decryptable.
 const DEFAULT_INSTANCE_ID = "plane-default";
+
+const CHANGED_MEANWHILE =
+  "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.";
 
 const connectSchema = z.object({
   baseUrl: z
@@ -52,17 +55,23 @@ const connectSchema = z.object({
 });
 
 /**
- * Connect (or update) the Plane instance from the setup form: validate the
- * input, ask Plane with exactly these values, encrypt the PAT via the host
+ * Connect (or update) the Plane instance from the setup form: compare the settings
+ * it was opened with, validate the input, ask Plane with exactly these values, encrypt the PAT via the host
  * secretsCodec, and persist the instance config through the already-wired
  * saveInstanceConfig. When Plane does not answer, or the stored settings changed
- * while it was asked, nothing is stored. On update, a
+ * since the form was opened or while Plane was asked, nothing is stored. On update, a
  * blank token field keeps the stored (encrypted) PAT, but only for the address it
  * was stored with: a changed address needs the token again. The PAT is never
  * stored in plaintext.
  */
 export async function connectPlaneAction(formData: FormData): Promise<void> {
   await requireExtensionAction(PACKAGE_ID, "manage");
+
+  const deps = getPlaneDeps();
+  const existing = await deps.loadInstanceConfig();
+  // The form shows the settings it was opened with. With others stored by now, or
+  // without the mark, none of its values are used, nor judged.
+  if (formData.get("openedWith") !== settingsMark(existing)) throw new Error(CHANGED_MEANWHILE);
 
   const rawToken = formData.get("apiToken");
   const input = connectSchema.parse({
@@ -72,8 +81,6 @@ export async function connectPlaneAction(formData: FormData): Promise<void> {
     apiToken: typeof rawToken === "string" ? rawToken : undefined,
   });
 
-  const deps = getPlaneDeps();
-  const existing = await deps.loadInstanceConfig();
   // Preserve an existing instance's id so a reused PAT envelope's AAD matches.
   const instanceId = existing?.instanceId ?? DEFAULT_INSTANCE_ID;
 
@@ -110,7 +117,7 @@ export async function connectPlaneAction(formData: FormData): Promise<void> {
   // values over it. The host keeps settings it has read for up to ten seconds in
   // each process, so a save in another process can still be missed.
   if (!isDeepStrictEqual(await deps.loadInstanceConfig(), existing)) {
-    throw new Error("The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.");
+    throw new Error(CHANGED_MEANWHILE);
   }
   await deps.saveInstanceConfig(config);
 }

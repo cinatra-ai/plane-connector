@@ -26,6 +26,8 @@
 // the PAT via the host secretsCodec (never plaintext) and persists it through
 // the already-wired saveInstanceConfig, once Plane has answered. On update, leaving
 // the token field blank keeps the stored token while the base URL stays the same.
+// The form carries the mark of the settings it was opened with, so that an older one
+// does not write its values over newer settings.
 // The page reflects connected / not-connected state from
 // the persisted instance config; after a save the App-Router form action
 // re-renders this server component, so the state updates in place.
@@ -42,7 +44,7 @@ import {
   Button,
 } from "@cinatra-ai/design-primitives";
 import { connectPlaneAction } from "./actions";
-import { getPlaneDeps, type PlaneInstanceConfig } from "./deps";
+import { getPlaneDeps, settingsMark, type PlaneInstanceConfig } from "./deps";
 
 async function loadInstance(): Promise<PlaneInstanceConfig | null> {
   // The deps slot is bound at register(ctx) activation, which precedes render.
@@ -107,7 +109,10 @@ function SetupTabContent({
           </p>
         )}
 
-        <form action={connectPlaneAction} className="flex flex-col gap-4">
+        {/* The key: with other settings on a refreshed page the form starts anew, so that
+            its mark never stands beside values typed over older ones. */}
+        <form key={settingsMark(instance)} action={connectPlaneAction} className="flex flex-col gap-4">
+          <Input type="hidden" name="openedWith" value={settingsMark(instance)} />
           <div className="flex flex-col gap-1.5">
             <label
               htmlFor="plane-base-url"
