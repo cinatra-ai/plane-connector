@@ -1941,6 +1941,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
     ["has a second closing mark", `${html("done")}<p>[/cinatra-work-store]</p>`],
     ["has a formatted closing mark", html("done").replace("[/cinatra-", "[/<b>cinatra</b>-")],
     ["is there while a tag names a mark", html("done").replace("twice", '<a title="[cinatra-work-store]">twice</a>')],
+    ["has its only end in a title", html("done").replace("<p>[/cinatra-work-store]</p>", '<p title="[/cinatra-work-store]">More text</p>')],
     ["stands in a comment", `<p>A word</p><!--${block("done")}-->`],
     ["is there beside a comment", `<!-- note -->${html("done")}`],
     ["is there a second time with a formatted mark", html("done") + block("done").replaceAll("cinatra-", "<b>cinatra</b>-")],
@@ -2010,6 +2011,7 @@ describe("plane_work_item_update: opening a closed item again (cinatra#7957)", (
   // that is right already sends no text, so the block is all there is to ask.
   it.each<[string, (sent: string) => string]>([
     ["no end", (sent) => sent.replace("<p>[/cinatra-work-store]</p>", "")],
+    ["its only end in a title", (sent) => sent.replace("<p>[/cinatra-work-store]</p>", '<p title="[/cinatra-work-store]"></p>')],
     ["its end before its start", (sent) => `<p>[/cinatra-work-store]</p>${sent.replace("<p>[/cinatra-work-store]</p>", "")}`],
     ["a second start", (sent) => `<p>[cinatra-work-store]</p>${sent}`],
     ["a second end", (sent) => `${sent}<p>[/cinatra-work-store]</p>`],

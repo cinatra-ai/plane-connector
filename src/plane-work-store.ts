@@ -818,13 +818,15 @@ function hasPlainCopy(raw: PlaneWorkItem): boolean {
 /** The status in the stored HTML with the two paragraphs that hold it, or null when the
  *  metadata block is not there as this connector wrote it: one opening mark, the status
  *  in a paragraph of its own behind it, and then one closing mark, all to the letter. The
- *  parsers of this file have to find the same status: a mark with formatting in it is one
- *  for them. An HTML with a comment is not read: the block could stand in it. */
+ *  parsers of this file have to find the same: in the text that they read there is a mark
+ *  with formatting in it too, and none that they take for a part of a tag. An HTML with a comment is not read: the block could stand in it. */
 function storedStatus(raw: PlaneWorkItem): { lines: string; status: string } | null {
   const html = raw.description_html ?? "";
   const [lines, status] = STATUS_LINES.exec(html) ?? [];
-  const marks = html.match(/\[\/?cinatra-work-store\]/g)?.join("");
-  if (marks !== META_OPEN + META_CLOSE || html.includes("<!--")) return null;
+  const oneBlock = [html, readDescription(raw)].every(
+    (held) => held.match(/\[\/?cinatra-work-store\]/g)?.join("") === META_OPEN + META_CLOSE,
+  );
+  if (!oneBlock || html.includes("<!--")) return null;
   if (lines === undefined || status === undefined || toWorkItem(raw).status !== status) return null;
   return { lines, status };
 }
@@ -835,22 +837,19 @@ function storedStatus(raw: PlaneWorkItem): { lines: string; status: string } | n
  *  plain copy, and an item not closed. */
 function openedDescription(raw: PlaneWorkItem): string | null {
   const refused = (why: string) => new PlaneWorkStoreError("conflict", `${why}; nothing was changed`);
-  const noBlock = () =>
-    refused(`the text of work item ${raw.id} does not hold exactly one status block as this connector writes it, without an HTML comment or another mark of such a block`);
   if (hasPlainCopy(raw)) {
     throw refused(`Plane returns a plain copy of the text of work item ${raw.id}, and this connector does not compare the two`);
   }
   const found = storedStatus(raw);
-  if (found === null) throw noBlock();
+  if (found === null) {
+    throw refused(`the text of work item ${raw.id} does not hold exactly one status block as this connector writes it, without an HTML comment or another mark of such a block`);
+  }
   const { lines, status } = found;
   if (status === "todo") return null;
   if (status !== "done" && status !== "cancelled") {
     throw refused(`work item ${raw.id} is not closed (its status is ${status}); status todo only opens a closed item again`);
   }
-  const opened = (raw.description_html ?? "").split(lines).join(lines.replace(`status: ${status}<`, "status: todo<"));
-  // The parsers could still find the old status, in a block whose marks hold formatting.
-  if (storedStatus({ ...raw, description_html: opened })?.status !== "todo") throw noBlock();
-  return opened;
+  return (raw.description_html ?? "").split(lines).join(lines.replace(`status: ${status}<`, "status: todo<"));
 }
 
 /** The write body that changes `raw` to the named fields, holding only the

@@ -71,7 +71,7 @@ project; an unknown input field is refused:
   the status block does not stand once in the text, from its opening to its closing
   mark and with its status in a paragraph of its own, when the text holds an HTML
   comment, and when Plane returns the text a second time as a plain copy, as
-  some Plane builds do. Only the word of the status is changed in the text. The
+  a Plane build may do. Only the word of the status is changed in the text. The
   answer then has `text`: `as_sent` when Plane returns the text as it was sent,
   or with one `<div>` around it, and `returned_in_another_form` when not. In that case the write succeeded, but the stored
   text was not compared; read the item again if its wording matters. A status mark
