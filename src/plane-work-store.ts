@@ -98,11 +98,20 @@ export type PmWorkItemDraftLocal = Omit<PmWorkItemLocal, "id" | "version">;
 export type PmWorkItemPatchLocal = Partial<
   Omit<PmWorkItemLocal, "id" | "naturalKey" | "version">
 >;
+/** What `updateWorkItemFields` did. `text` is there only when a text was written: whether
+ *  Plane returns it to the letter, but for the one <div> it can put around it. Another
+ *  form is not compared, so it can hold the same words or others. */
+export type PlaneFieldsUpdateLocal = {
+  item: PmWorkItemLocal;
+  updated: boolean;
+  text?: "as_sent" | "returned_in_another_form";
+};
 /** The fields `updateWorkItemFields` may change (cinatra#6285, cinatra#7957). A
- *  field that is left out is not changed. Status, assignees and the description
- *  (body, status and dependencies) are not among them. */
+ *  field that is left out is not changed. The only status is `todo`, which opens a
+ *  closed item again. Body, dependencies and assignees are not among them. */
 export type PmWorkItemFieldsLocal = {
   title?: string;
+  status?: "todo";
   startDate?: string;
   dueDate?: string;
 };
@@ -147,7 +156,7 @@ interface PlaneWorkStoreImpl {
     id: string;
     naturalKey: string;
     fields: PmWorkItemFieldsLocal;
-  }): Promise<{ item: PmWorkItemLocal; updated: boolean }>;
+  }): Promise<PlaneFieldsUpdateLocal>;
   closeWorkItemStateOnly(input: {
     id: string;
     naturalKey: string;
@@ -792,10 +801,63 @@ function assertRequestedItem(raw: PlaneWorkItem, id: string): void {
   throw new PlaneWorkStoreError("conflict", `Plane answered with another work item than ${id}; nothing was changed`);
 }
 
+/** The first two paragraphs of the metadata block in the stored HTML. Their tags may
+ *  carry attributes: Plane's editor adds a class, an id and the alignment. */
+const P = "<p(?:\\s[^<>]*)?>";
+const STATUS_LINES = new RegExp(
+  `${P}\\[cinatra-work-store\\]</p>${P}status: (backlog|todo|in_progress|blocked|done|cancelled)</p>`,
+);
+
+/** Whether Plane returns the text a second time, in a plain field. The parsers above read
+ *  such a copy before the HTML. It is not compared with the HTML, so no status is
+ *  changed or confirmed beside one. */
+function hasPlainCopy(raw: PlaneWorkItem): boolean {
+  return [raw.description_stripped, raw.description].some((copy: unknown) => typeof copy === "string" && copy.trim() !== "");
+}
+
+/** The status in the stored HTML with the two paragraphs that hold it, or null when the
+ *  metadata block is not there as this connector wrote it: one opening mark, the status
+ *  in a paragraph of its own behind it, and then one closing mark, all to the letter. The
+ *  parsers of this file have to find the same status: a mark with formatting in it is one
+ *  for them. An HTML with a comment is not read: the block could stand in it. */
+function storedStatus(raw: PlaneWorkItem): { lines: string; status: string } | null {
+  const html = raw.description_html ?? "";
+  const [lines, status] = STATUS_LINES.exec(html) ?? [];
+  const marks = html.match(/\[\/?cinatra-work-store\]/g)?.join("");
+  if (marks !== META_OPEN + META_CLOSE || html.includes("<!--")) return null;
+  if (lines === undefined || status === undefined || toWorkItem(raw).status !== status) return null;
+  return { lines, status };
+}
+
+/** The `description_html` that opens a closed item again, or null when its status is
+ *  `todo` already. Only the word of the status differs from the stored one. Refused,
+ *  before any write: a metadata block that storedStatus does not find, a text with a
+ *  plain copy, and an item not closed. */
+function openedDescription(raw: PlaneWorkItem): string | null {
+  const refused = (why: string) => new PlaneWorkStoreError("conflict", `${why}; nothing was changed`);
+  const noBlock = () =>
+    refused(`the text of work item ${raw.id} does not hold exactly one status block as this connector writes it, without an HTML comment or another mark of such a block`);
+  if (hasPlainCopy(raw)) {
+    throw refused(`Plane returns a plain copy of the text of work item ${raw.id}, and this connector does not compare the two`);
+  }
+  const found = storedStatus(raw);
+  if (found === null) throw noBlock();
+  const { lines, status } = found;
+  if (status === "todo") return null;
+  if (status !== "done" && status !== "cancelled") {
+    throw refused(`work item ${raw.id} is not closed (its status is ${status}); status todo only opens a closed item again`);
+  }
+  const opened = (raw.description_html ?? "").split(lines).join(lines.replace(`status: ${status}<`, "status: todo<"));
+  // The parsers could still find the old status, in a block whose marks hold formatting.
+  if (storedStatus({ ...raw, description_html: opened })?.status !== "todo") throw noBlock();
+  return opened;
+}
+
 /** The write body that changes `raw` to the named fields, holding only the
- *  Plane fields whose value differs. It never holds `description_html`, where
- *  the body, status and dependencies are kept and where a person may have
- *  written by hand, nor `assignees`. Refuses, before any write, a new title when
+ *  Plane fields whose value differs. It never holds `assignees`, and
+ *  `description_html`, where the body, status and dependencies are kept and where a
+ *  person may have written by hand, only to open the item again
+ *  (openedDescription). Refuses, before any write, a new title when
  *  the stored one holds words behind the key marker or another mark, a date that is
  *  not a calendar date and a due date that would be before the start date. */
 function fieldsPatch(
@@ -830,6 +892,10 @@ function fieldsPatch(
       );
     }
     body.name = composeTitle(fields.title, current.naturalKey);
+  }
+  if (fields.status !== undefined) {
+    const next = openedDescription(raw);
+    if (next !== null) body.description_html = next;
   }
   return body;
 }
@@ -957,12 +1023,15 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     return patchToDraft(input.id, desired);
   },
 
-  async updateWorkItemFields(input): Promise<{ item: PmWorkItemLocal; updated: boolean }> {
+  async updateWorkItemFields(input): Promise<PlaneFieldsUpdateLocal> {
     // cinatra#6285: change ONLY the named fields. Unlike updateWorkItem, which
     // rewrites the whole item, the PATCH holds only the fields whose value
     // differs, so a repeated call writes nothing.
     const fields = { ...input.fields };
     if (fields.title !== undefined) fields.title = checkedNewTitle(fields.title);
+    if (fields.status !== undefined && fields.status !== "todo") {
+      throw new PlaneWorkStoreError("validation", "status: only todo can be set; closing has its own function");
+    }
     const raw = await getRawById(input.id);
     if (!raw) {
       throw new PlaneWorkStoreError("not_found", `work item ${input.id} does not exist`);
@@ -979,9 +1048,9 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     }
     const patch = fieldsPatch(raw, current, fields);
     if (Object.keys(patch).length === 0) return { item: current, updated: false };
-    if (patch.name !== undefined) {
-      // The new title takes the place of the one read above, so a title or a date
-      // that a person saved in between is not written over. NON-ATOMIC: Plane has no
+    if (fields.title !== undefined || fields.status !== undefined) {
+      // What is written takes the place of what was read above, so a title, a date or
+      // a text that a person saved in between is not written over. NON-ATOMIC: Plane has no
       // conditional write, so a change after this read is not noticed.
       const live = await getRawById(input.id);
       if (!live) {
@@ -993,6 +1062,18 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
         throw new PlaneWorkStoreError(
           "conflict",
           `the title or a date of work item ${input.id} was changed meanwhile; nothing was changed`,
+        );
+      }
+      // Every named field is asked again of this read, also one that needed no change
+      // at the first one. A text that is written has to be the one read before.
+      const writesText = patch.description_html !== undefined;
+      if (
+        JSON.stringify(fieldsPatch(live, toWorkItem(live), fields)) !== JSON.stringify(patch) ||
+        (writesText && live.description_html !== raw.description_html)
+      ) {
+        throw new PlaneWorkStoreError(
+          "conflict",
+          `the text or the status of work item ${input.id} was changed meanwhile; nothing was changed`,
         );
       }
     }
@@ -1028,7 +1109,11 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
     const lost: string[] = (["naturalKey", "startDate", "dueDate"] as const).filter(
       (field) => (landed[field] ?? null) !== expected[field],
     );
-    if (patch.name !== undefined && back.name !== patch.name) lost.push("title");
+    // Every named field, also one that the PATCH left out because it was there.
+    if (fields.title !== undefined && back.name !== (patch.name ?? raw.name)) lost.push("title");
+    if (fields.status !== undefined && (storedStatus(back)?.status !== fields.status || hasPlainCopy(back))) lost.push("status");
+    const sent = patch.description_html;
+    if (sent !== undefined && JSON.stringify(landed.dependsOn) !== JSON.stringify(current.dependsOn)) lost.push("dependsOn");
     if (back.id !== input.id) lost.push("id");
     if (lost.length > 0) {
       throw new PlaneWorkStoreError(
@@ -1036,7 +1121,9 @@ export const planeWorkStore: PlaneWorkStoreImpl = {
         `Plane does not hold work item ${input.id} as it should after the change: ${lost.join(", ")}`,
       );
     }
-    return { item: landed, updated: true };
+    if (sent === undefined) return { item: landed, updated: true };
+    const asSent = [sent, `<div>${sent}</div>`].includes(back.description_html ?? "");
+    return { item: landed, updated: true, text: asSent ? "as_sent" : "returned_in_another_form" };
   },
 
   async closeWorkItemStateOnly(input): Promise<PmWorkItemLocal> {
