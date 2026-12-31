@@ -204,13 +204,14 @@ export const WorkItemCreateToolSchema = WorkItemCreateSchema.partial()
   })
   .loose();
 
-/** The fields of an update. A field that is left out is not changed. There is
- *  no body, dependency, status, assignee or comment field, and the object is
- *  strict. */
+/** The fields of an update. A field that is left out is not changed. The only
+ *  status is `todo`: closing has its own tool. There is no body, dependency,
+ *  assignee or comment field, and the object is strict. */
 export const WorkItemUpdateSchema = z
   .object({
     naturalKey: NaturalKey,
     title: z.string().trim().max(500).refine(hasLetterOrDigit, "expected at least one letter or digit").optional(),
+    status: z.enum(["todo"]).optional(),
     startDate: CalendarDate.optional(),
     dueDate: CalendarDate.optional(),
   })
@@ -483,10 +484,11 @@ export async function planeWorkItemCommentAddHandler(raw: unknown): Promise<Plan
   );
 }
 
-/** Change the title, start and due date of the item with this natural key
- *  (cinatra#6285, cinatra#7957). The description (body, status, dependencies),
+/** Change the title, start and due date of the item with this natural key, or open
+ *  it again when it is closed (cinatra#6285, cinatra#7957). Body, dependencies,
  *  assignees and comments are not changed. Fields that already hold the given
- *  values are not written again (`updated: false` when none differs). */
+ *  values are not written again (`updated: false` when none differs). When
+ *  a text was written, `text` says whether Plane returns it as it was sent. */
 export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToolResult> {
   const parsed = parseObjectInput(WorkItemUpdateSchema, "update", raw);
   if ("refused" in parsed) return parsed.refused;
@@ -494,7 +496,7 @@ export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToo
   if (Object.values(fields).every((value) => value === undefined)) {
     return toolRefusal(
       "validation",
-      "name at least one field to change: title, startDate or dueDate",
+      "name at least one field to change: title, status, startDate or dueDate",
     );
   }
   return storeCall(() =>
@@ -503,7 +505,7 @@ export async function planeWorkItemUpdateHandler(raw: unknown): Promise<PlaneToo
         const found = await exactItemForKey(naturalKey);
         if ("refused" in found) return found.refused;
         const result = await planeWorkStore.updateWorkItemFields({ id: found.item.id, naturalKey, fields });
-        return toolOk({ updated: result.updated, item: result.item });
+        return toolOk(result);
       }),
     ),
   );
