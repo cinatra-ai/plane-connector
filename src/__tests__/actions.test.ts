@@ -519,7 +519,8 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     const { deps, saved } = makeDeps({ decryptSecret, loadInstanceConfig: async () => stored });
     registerPlaneConnector(deps);
     // Also values that no form can be saved with: they belong to the older settings.
-    for (const fields of [{ apiToken: "" }, { apiToken: "entered-token" }, { projectId: " " }, { baseUrl: "no address" }]) {
+    const rejected: Record<string, string>[] = [{ apiToken: "" }, { apiToken: "entered-token" }, { projectId: " " }, { baseUrl: "no address" }];
+    for (const fields of rejected) {
       const form = entered({ projectId: "p-2", ...fields, openedWith: mark ?? "" });
       if (mark === null) form.delete("openedWith");
       await expect(connectPlaneAction(form)).rejects.toThrow(CHANGED);
