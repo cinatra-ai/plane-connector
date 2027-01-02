@@ -36,13 +36,19 @@ project.
 
 When you save, Cinatra first asks Plane with exactly the values you entered. It
 stores them only when Plane answers with the work items of the project. Otherwise
-the connection stays as it was. The same holds when the settings were changed
-since you opened the page or while Cinatra asked. When the open page is refreshed
-and other settings are stored by then, the form starts again with those settings,
-and what you had typed is gone. Cinatra does not follow a redirect, so enter the
-address at which Plane itself answers. You can leave the token field blank to
-keep the stored token while the base URL stays the same; a changed base URL needs
-the token again.
+the connection stays as it was, and the page says why above the form. The address,
+workspace and project you typed stay in their fields; a token you typed has to be
+entered again.
+
+Nothing is saved either when the settings were changed since you opened the page
+or while Cinatra asked. Load the page again to see the other change: saving the
+same form once more stores what stands in it. When the open page is refreshed and
+settings were stored that no save of this form has seen, the form starts again
+with those settings, and what you had typed is gone.
+
+Cinatra does not follow a redirect, so enter the address at which Plane itself
+answers. You can leave the token field blank to keep the stored token while the
+base URL stays the same; a changed base URL needs the token again.
 
 ## Connect without the setup page
 
