@@ -158,7 +158,9 @@ describe("a refused save stays in the form and says why", () => {
     expect(container.innerHTML).not.toContain(TOKEN);
     expect(container.textContent).not.toContain("raw words of Plane");
     expect(saved).toEqual([]);
-    expect(toastError.mock.calls).toEqual([[NOT_SAVED, { description: `${sentence} ${EMPTIED}` }]]);
+    const said = `${sentence} ${EMPTIED}`;
+    // The Copy button of the toast takes `copyText`; without it, it copies the title alone.
+    expect(toastError.mock.calls).toEqual([[NOT_SAVED, { description: said, copyText: said }]]);
   });
 
   // The message is the first thing in the card, above the summary and the form.
@@ -282,6 +284,86 @@ describe("a refused save stays in the form and says why", () => {
     expect(alertText()).toBeNull();
   });
 
+  const REFUSED_403 =
+    "Plane did not accept the API token for this workspace and project. Check the token, the workspace slug and the project id.";
+  const TOKEN_REQUIRED =
+    "An API token is required to connect a Plane instance. Mint a user-level token in Plane (Profile → API Tokens) and paste it here.";
+  const THIRD: PlaneInstanceConfig = { ...STORED, workspaceSlug: "third", updatedAt: "2020-01-03T00:00:00.000Z" };
+
+  /** A page drawn with STORED, typed over, and refused because NEWER was stored meanwhile. */
+  async function refusedAsChanged() {
+    stored = STORED;
+    await draw();
+    type({ ...TYPED, apiToken: TOKEN });
+    stored = NEWER;
+    await save();
+    expect(alertText()).toEqual([NOT_SAVED, `${CHANGED} ${EMPTIED}`]);
+  }
+
+  /** The form still holds the typed text, and the next press stores it. */
+  async function nextPressStores(mark: string) {
+    expect(input("openedWith").value).toBe(mark);
+    expect(saved).toEqual([]);
+    fetchMock.mockImplementation(async () => list());
+    type({ apiToken: TOKEN });
+
+    await save();
+
+    expect(saved).toMatchObject([{ ...TYPED, baseUrl: "https://typed.example.com" }]);
+    expect(alertText()).toBeNull();
+  }
+
+  // The page still shows the first settings, while the form carries the mark of the second ones.
+  // Breaks if the kept text is matched against the mark that the form sent.
+  it.each<[string, string, string]>([
+    ["Plane refuses the token", TOKEN, `${REFUSED_403} ${EMPTIED}`],
+    ["the emptied token is not pasted again", "", TOKEN_REQUIRED],
+  ])("after a change meanwhile, a second refusal keeps the typed text: %s", async (_what, token, sentence) => {
+    await refusedAsChanged();
+    fetchMock.mockImplementation(async () => new Response("no", { status: 403 }));
+    type({ apiToken: token });
+
+    await save();
+
+    expect(alertText()).toEqual([NOT_SAVED, sentence]);
+    expect(values()).toEqual(TYPED);
+    await nextPressStores(NEWER.updatedAt!);
+  });
+
+  it("after a second change meanwhile the typed text stays and the next press carries the newest mark", async () => {
+    await refusedAsChanged();
+    stored = THIRD;
+    type({ apiToken: TOKEN });
+
+    await save();
+
+    expect(alertText()).toEqual([NOT_SAVED, `${CHANGED} ${EMPTIED}`]);
+    expect(values()).toEqual(TYPED);
+    await nextPressStores(THIRD.updatedAt!);
+  });
+
+  it("keeps what is typed after the refusal when the page is refreshed to the settings that the answer saw", async () => {
+    await refusedAsChanged();
+    type({ projectId: "typed-after" });
+    const form = container.querySelector("form");
+
+    await draw();
+
+    expect(container.querySelector("form")).toBe(form);
+    expect(values()).toEqual({ ...TYPED, projectId: "typed-after" });
+    expect(input("openedWith").value).toBe(NEWER.updatedAt);
+    expect(alertText()![1]).toContain(CHANGED);
+
+    // A refusal on the refreshed page keeps the text too.
+    fetchMock.mockImplementation(async () => new Response("no", { status: 403 }));
+    type({ apiToken: TOKEN });
+    await save();
+
+    expect(alertText()![1]).toBe(`${REFUSED_403} ${EMPTIED}`);
+    expect(values()).toEqual({ ...TYPED, projectId: "typed-after" });
+    expect(container.querySelector("form")).toBe(form);
+  });
+
   it("stays as typed when the page is refreshed to the settings that the answer saw", async () => {
     stored = STORED;
     await draw();
@@ -303,12 +385,15 @@ describe("a refused save stays in the form and says why", () => {
     type({ projectId: "typed-project" });
     await save();
     expect(values().projectId).toBe("typed-project");
+    type({ projectId: "typed-after" });
 
     stored = NEWER;
     await draw();
 
     expect(values()).toEqual({ baseUrl: NEWER.baseUrl, workspaceSlug: "newer", projectId: "p-1" });
     expect(input("openedWith").value).toBe(NEWER.updatedAt);
+    // The sentence of the refused form would say nothing true above the new one.
+    expect(alertText()).toBeNull();
   });
 });
 

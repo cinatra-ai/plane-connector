@@ -204,6 +204,7 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
     expect(markup.match(/<form /g)).toHaveLength(1);
     expect(Object.fromEntries(fields)).toEqual({
       openedWith: INSTANCE.updatedAt,
+      drawnWith: INSTANCE.updatedAt,
       baseUrl: INSTANCE.baseUrl,
       workspaceSlug: INSTANCE.workspaceSlug,
       projectId: INSTANCE.projectId,

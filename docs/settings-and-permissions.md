@@ -42,9 +42,10 @@ entered again.
 
 Nothing is saved either when the settings were changed since you opened the page
 or while Cinatra asked. Load the page again to see the other change: saving the
-same form once more stores what stands in it. When the open page is refreshed and
-settings were stored that no save of this form has seen, the form starts again
-with those settings, and what you had typed is gone.
+same form once more stores what stands in it. When the open page is refreshed to
+the settings that your last refused save saw, what you typed stays. When it is
+refreshed to any other new settings, the form starts again with them, and what
+you had typed and the message are gone.
 
 Cinatra does not follow a redirect, so enter the address at which Plane itself
 answers. You can leave the token field blank to keep the stored token while the

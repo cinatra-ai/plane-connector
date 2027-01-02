@@ -375,12 +375,12 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     registerPlaneConnector(deps);
     fetchMock.mockImplementation(async () => answer());
 
-    const refusal = await answerOf(entered());
+    const refusal = await answerOf(entered({ drawnWith: "the mark of the page" }));
 
     // The whole answer: nothing of what Plane sent, and no token.
     expect(refusal).toEqual({
       sentence: `${sentence} ${EMPTIED}`,
-      openedWith: SAVED_AT,
+      drawnWith: "the mark of the page",
       storedMark: SAVED_AT,
       baseUrl: "https://plane.example.com",
       workspaceSlug: "acme",
@@ -536,10 +536,11 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       return list();
     });
     // The answer names the mark of what is stored now, for the next save of the form.
-    await expect(connectPlaneAction(entered({ openedWith: before?.updatedAt ?? "" }))).resolves.toEqual(
+    const form = entered({ openedWith: before?.updatedAt ?? "", drawnWith: "the mark of the page" });
+    await expect(connectPlaneAction(form)).resolves.toEqual(
       expect.objectContaining({
         sentence: `${CHANGED} ${EMPTIED}`,
-        openedWith: before?.updatedAt ?? "",
+        drawnWith: "the mark of the page",
         storedMark: after?.updatedAt ?? "",
       }),
     );
@@ -700,7 +701,7 @@ describe("connectPlaneAction: what is answered and what is thrown", () => {
       baseUrl: "https://plane.example.com/",
       workspaceSlug: " acme ",
       projectId: "p-1",
-      openedWith: "",
+      drawnWith: "",
       storedMark: "",
     });
     expect(JSON.stringify(refusal)).not.toContain("entered-token");

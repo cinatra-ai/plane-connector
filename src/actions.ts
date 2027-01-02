@@ -70,8 +70,8 @@ function planeRefusal(error: unknown): string {
 /** Why a save was refused, and what the form keeps. Never the token. */
 export type PlaneSaveRefusal = {
   sentence: string;
-  /** The mark that the refused form carried. */
-  openedWith: string;
+  /** The mark of the page at the press that was refused. */
+  drawnWith: string;
   /** The mark of the settings that are stored at the refusal, for the next save of this form. */
   storedMark: string;
   baseUrl: string;
@@ -125,7 +125,7 @@ export async function connectPlaneAction(formData: FormData): Promise<PlaneSaveR
   const token = typeof rawToken === "string" ? rawToken.trim() : "";
   const refuse = (sentence: string, stored = existing): PlaneSaveRefusal => ({
     sentence: token ? `${sentence} ${TOKEN_EMPTIED}` : sentence,
-    openedWith: field("openedWith"),
+    drawnWith: field("drawnWith"),
     storedMark: settingsMark(stored),
     baseUrl: field("baseUrl"),
     workspaceSlug: field("workspaceSlug"),

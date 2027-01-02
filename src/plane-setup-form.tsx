@@ -5,8 +5,12 @@
 // A refused save leaves the form in place: the sentence stands at the top of the card
 // and shows as a toast, and the typed address, workspace and project stay in their
 // fields. The token field is empty again; the token never comes back.
+//
+// The form sends two marks: `openedWith` is the one the action compares with the
+// stored settings, and `drawnWith` is the one of the page as it stands. After
+// "changed meanwhile" they differ, and the answer is matched by the second.
 
-import { useActionState, useEffect, type ReactNode } from "react";
+import { useActionState, useEffect, useState, type ReactNode } from "react";
 
 import {
   Alert,
@@ -37,30 +41,34 @@ export function PlaneSetupForm({ mark, isConnected, children, ...stored }: Plane
   const [refusal, save, pending] = useActionState(savePlaneSetupAction, null);
   // Once for each refused save: every answer is a new object.
   useEffect(() => {
-    if (refusal) toast.error(NOT_SAVED, { description: refusal.sentence });
+    // `copyText`: the Copy button of the toast would otherwise copy the title alone.
+    if (refusal) toast.error(NOT_SAVED, { description: refusal.sentence, copyText: refusal.sentence });
   }, [refusal]);
 
-  // The typed values and the mark of the answer hold for the page that was refused,
-  // and for that page refreshed to the settings the answer saw. With any other
-  // settings the form starts anew.
-  const kept = refusal && (mark === refusal.openedWith || mark === refusal.storedMark) ? refusal : null;
+  // The message, the typed values and the mark of the answer hold for the page that
+  // was refused, and for that page refreshed to the settings the answer saw.
+  const kept = refusal && (mark === refusal.drawnWith || mark === refusal.storedMark) ? refusal : null;
   const shown = kept ?? stored;
+  // With other settings that no answer covers, the form starts anew, so that their
+  // mark never stands beside values typed over older ones. A covered refresh keeps
+  // the key, and with it what was typed since the answer.
+  const [formKey, setFormKey] = useState(mark);
+  if (!kept && formKey !== mark) setFormKey(mark);
 
   return (
     <CardContent className="flex flex-col gap-6">
-      {refusal ? (
+      {kept ? (
         <Alert variant="destructive">
           <AlertTitle>{NOT_SAVED}</AlertTitle>
-          <AlertDescription>{refusal.sentence}</AlertDescription>
+          <AlertDescription>{kept.sentence}</AlertDescription>
         </Alert>
       ) : null}
 
       {children}
 
-      {/* The key: with other settings on a refreshed page the form starts anew, so that
-          its mark never stands beside values typed over older ones. */}
-      <form key={mark} action={save} className="flex flex-col gap-4">
+      <form key={formKey} action={save} className="flex flex-col gap-4">
         <Input type="hidden" name="openedWith" value={kept ? kept.storedMark : mark} />
+        <Input type="hidden" name="drawnWith" value={mark} />
         <div className="flex flex-col gap-1.5">
           <label
             htmlFor="plane-base-url"
