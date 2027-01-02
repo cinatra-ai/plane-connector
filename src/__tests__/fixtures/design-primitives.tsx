@@ -29,3 +29,15 @@ export function CardDescription(props: React.ComponentProps<"div">) {
 export function CardContent(props: React.ComponentProps<"div">) {
   return <div data-slot="card-content" {...props} />;
 }
+
+export function Alert({ variant, ...props }: React.ComponentProps<"div"> & { variant?: string }) {
+  return <div data-slot="alert" data-variant={variant} role="alert" {...props} />;
+}
+
+export function AlertTitle(props: React.ComponentProps<"div">) {
+  return <div data-slot="alert-title" {...props} />;
+}
+
+export function AlertDescription(props: React.ComponentProps<"div">) {
+  return <div data-slot="alert-description" {...props} />;
+}

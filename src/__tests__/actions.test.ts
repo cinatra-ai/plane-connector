@@ -7,13 +7,16 @@
 //   - an update with a BLANK token reuses the stored encryptedPat AND preserves
 //     the existing instanceId (so the reused envelope's AAD still matches), but
 //     only for the address the token was stored with.
-//   - a fresh connect with no token fails loudly.
-//   - an invalid base URL is rejected.
+//   - a refused save answers its sentence and stores nothing: a fresh connect with no
+//     token, an invalid base URL, a Plane that refuses or does not answer, settings
+//     that were changed meanwhile. The answer never carries the token.
+//   - a missing right and an unexpected failure are still thrown.
 //
 // The host action guard is a globalThis-slot the host wires at boot; a unit test
 // wires a no-op via `setExtensionActionGuard` so `requireExtensionAction` inside
 // the action resolves instead of failing closed.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { revalidatePath } from "next/cache";
 import { setExtensionActionGuard } from "@cinatra-ai/sdk-extensions";
 import { connectPlaneAction } from "../actions";
 import {
@@ -58,11 +61,20 @@ function makeDeps(
   return { deps, saved };
 }
 
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
+/** A refused save whose sentence holds `sentence`. */
+const refusedWith = (sentence: string) => expect.objectContaining({ sentence: expect.stringContaining(sentence) });
+
+/** The answer of a save, or what it threw: a test states which of the two it wants. */
+const answerOf = (form: FormData) => connectPlaneAction(form).catch((thrown: unknown) => thrown);
+
 const fetchMock = vi.fn();
 const list = () => new Response(JSON.stringify({ results: [] }), { status: 200 });
 
 beforeEach(() => {
   openedWith = "";
+  vi.mocked(revalidatePath).mockClear();
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => list());
   vi.stubGlobal("fetch", fetchMock);
@@ -155,7 +167,7 @@ describe("connectPlaneAction", () => {
     expect(saved[0].projectId).toBe("new-project");
   });
 
-  it("throws when no token is provided and no instance exists yet", async () => {
+  it("refuses a save when no token is provided and no instance exists yet", async () => {
     const { deps, saved } = makeDeps();
     registerPlaneConnector(deps);
 
@@ -168,7 +180,7 @@ describe("connectPlaneAction", () => {
           apiToken: "",
         }),
       ),
-    ).rejects.toThrow(/API token is required/i);
+    ).resolves.toEqual(refusedWith("API token is required"));
     expect(saved).toHaveLength(0);
   });
 
@@ -185,7 +197,7 @@ describe("connectPlaneAction", () => {
           apiToken: "plane_api_x",
         }),
       ),
-    ).rejects.toThrow();
+    ).resolves.toEqual(refusedWith("Enter a valid http(s) base URL"));
     expect(saved).toHaveLength(0);
   });
 
@@ -202,7 +214,7 @@ describe("connectPlaneAction", () => {
           apiToken: "plane_api_x",
         }),
       ),
-    ).rejects.toThrow();
+    ).resolves.toEqual(refusedWith("Workspace slug is required."));
     expect(saved).toHaveLength(0);
   });
 });
@@ -280,8 +292,8 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       const { deps, saved } = makeDeps({ decryptSecret, loadInstanceConfig: async () => STORED });
       registerPlaneConnector(deps);
 
-      await expect(connectPlaneAction(entered({ baseUrl, apiToken: "" }))).rejects.toThrow(
-        "An API token is required to connect a Plane instance.",
+      await expect(connectPlaneAction(entered({ baseUrl, apiToken: "" }))).resolves.toEqual(
+        refusedWith("An API token is required to connect a Plane instance."),
       );
 
       expect(decryptSecret).not.toHaveBeenCalled();
@@ -299,15 +311,26 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     });
     registerPlaneConnector(deps);
 
-    await expect(connectPlaneAction(entered({ apiToken: "" }))).rejects.toThrow("Plane PAT could not be decrypted: bad envelope");
+    const answer = await answerOf(entered({ apiToken: "" }));
+
+    // The reason of the codec is not for the page.
+    expect(answer).toMatchObject({
+      sentence: "The stored Plane API token cannot be read. Paste a token into the API token field.",
+    });
+    expect(JSON.stringify(answer)).not.toContain("bad envelope");
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(saved).toEqual([]);
   });
 
-  const refused = (status: number) => `Plane REST GET /work-items/?per_page=1 -> HTTP ${status}`;
-  const NOT_REACHED = "upstream fetch failed (network/timeout)";
-  const NO_LIST = "failed to parse Plane REST response as JSON";
+  const EMPTIED = "The API token field is empty again, so paste the token once more.";
+  const NOT_ACCEPTED =
+    "Plane did not accept the API token for this workspace and project. Check the token, the workspace slug and the project id.";
+  const NOT_FOUND = "Plane found nothing at this address. Check the base URL, the workspace slug and the project id.";
+  const refused = (status: number) => `Plane answered with HTTP ${status}. Check the base URL, or try again later.`;
+  const NOT_REACHED =
+    "Plane did not answer. Check the base URL and that Plane is running. A redirect is not followed, so enter the final address.";
+  const NO_LIST = "The answer was not a Plane list of work items. Check the base URL.";
   /** Each character as the one byte of its number. */
   const rawBytes = (text: string) => Uint8Array.from(text, (character) => character.charCodeAt(0));
   const brokenOff = (text: string) =>
@@ -320,9 +343,11 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     );
   // Every answer repeats the token, so a message or a field that carries the answer shows it.
   it.each<[string, () => Response, string]>([
-    ["401", () => new Response("entered-token", { status: 401 }), refused(401)],
-    ["403", () => new Response("entered-token", { status: 403 }), refused(403)],
-    ["404", () => new Response("entered-token", { status: 404 }), refused(404)],
+    ["401", () => new Response("entered-token", { status: 401 }), NOT_ACCEPTED],
+    ["403", () => new Response("entered-token", { status: 403 }), NOT_ACCEPTED],
+    ["404", () => new Response("entered-token", { status: 404 }), NOT_FOUND],
+    ["400", () => new Response("entered-token", { status: 400 }), refused(400)],
+    ["429", () => new Response("entered-token", { status: 429 }), refused(429)],
     ["302 to another address", () => new Response("entered-token", { status: 302, headers: { location: "https://other.example.com/" } }), NOT_REACHED],
     ["503", () => new Response("entered-token", { status: 503 }), refused(503)],
     ["a page that is no JSON", () => new Response("entered-token", { status: 200 }), NO_LIST],
@@ -345,20 +370,25 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       },
       NOT_REACHED,
     ],
-  ])("%s stores nothing, and the refusal does not repeat the token", async (_what, answer, message) => {
+  ])("%s stores nothing, and the refusal does not repeat the token", async (_what, answer, sentence) => {
     const { deps, saved } = makeDeps({ loadInstanceConfig: async () => STORED });
     registerPlaneConnector(deps);
     fetchMock.mockImplementation(async () => answer());
 
-    const error = await connectPlaneAction(entered()).then(
-      () => null,
-      (thrown: Error & { body?: string }) => thrown,
-    );
+    const refusal = await answerOf(entered({ drawnWith: "the mark of the page" }));
 
-    expect(error?.message).toBe(message);
-    expect(error?.body).toBeUndefined();
-    expect(error?.cause).toBeUndefined();
+    // The whole answer: nothing of what Plane sent, and no token.
+    expect(refusal).toEqual({
+      sentence: `${sentence} ${EMPTIED}`,
+      drawnWith: "the mark of the page",
+      storedMark: SAVED_AT,
+      baseUrl: "https://plane.example.com",
+      workspaceSlug: "acme",
+      projectId: "p-1",
+    });
+    expect(JSON.stringify(refusal)).not.toContain("entered-token");
     expect(saved).toEqual([]);
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   /** An answer of `chunk` again and again, and how much of it was taken. */
@@ -387,7 +417,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     registerPlaneConnector(deps);
     const { taken, answer } = endless(" ".repeat(1024 * 1024), 200);
     fetchMock.mockImplementation(async () => answer);
-    await expect(connectPlaneAction(entered())).rejects.toThrow(NO_LIST);
+    await expect(connectPlaneAction(entered())).resolves.toEqual(refusedWith(NO_LIST));
     // Five pieces of 1 MiB are within the limit; the sixth passes it.
     expect(taken).toEqual({ chunks: 6, cancelled: true });
     expect(saved).toEqual([]);
@@ -398,7 +428,9 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     registerPlaneConnector(deps);
     const { taken, answer } = endless("x", status);
     fetchMock.mockImplementation(async () => answer);
-    await expect(connectPlaneAction(entered())).rejects.toThrow(status === 302 ? NOT_REACHED : refused(status));
+    await expect(connectPlaneAction(entered())).resolves.toEqual(
+      refusedWith(status === 302 ? NOT_REACHED : status === 403 ? NOT_ACCEPTED : refused(status)),
+    );
     expect(taken).toEqual({ chunks: 0, cancelled: true });
     expect(saved).toEqual([]);
   });
@@ -414,7 +446,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       },
     });
     fetchMock.mockImplementation(async () => new Response(body, { status: 200 }));
-    await expect(connectPlaneAction(entered())).rejects.toThrow(NO_LIST);
+    await expect(connectPlaneAction(entered())).resolves.toEqual(refusedWith(NO_LIST));
     expect(saved).toEqual([]);
   });
 
@@ -445,7 +477,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     const parse = vi.spyOn(JSON, "parse").mockReturnValueOnce(rows);
     fetchMock.mockImplementation(async () => new Response("[]", { status: 200 }));
     try {
-      await expect(connectPlaneAction(entered())).rejects.toThrow(NO_LIST);
+      await expect(connectPlaneAction(entered())).resolves.toEqual(refusedWith(NO_LIST));
       expect(parse).toHaveBeenCalledTimes(1);
     } finally {
       parse.mockRestore();
@@ -462,7 +494,8 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     expect(saved).toHaveLength(1);
   });
 
-  const CHANGED = "The settings were changed meanwhile. Nothing was saved. Load the page again, then try again.";
+  const CHANGED =
+    "The settings were changed meanwhile. Nothing was saved. Load the page again to see them. If you save again now, this form replaces them.";
 
   it("a save with a blank token does not write the old token over a save that lands while Plane is asked", async () => {
     let stored = STORED;
@@ -478,7 +511,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       return list();
     });
 
-    await expect(connectPlaneAction(entered({ projectId: "p-2", apiToken: "" }))).rejects.toThrow(CHANGED);
+    await expect(connectPlaneAction(entered({ projectId: "p-2", apiToken: "" }))).resolves.toEqual(refusedWith(CHANGED));
 
     expect(requests().map(([, , token]) => token)).toEqual(["stored-token", "newer-token"]);
     expect(saved).toMatchObject([{ projectId: "p-1", encryptedPat: { ciphertext: "enc(newer-token|custom-instance-id)" } }]);
@@ -502,7 +535,15 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       stored = after;
       return list();
     });
-    await expect(connectPlaneAction(entered({ openedWith: before?.updatedAt ?? "" }))).rejects.toThrow(CHANGED);
+    // The answer names the mark of what is stored now, for the next save of the form.
+    const form = entered({ openedWith: before?.updatedAt ?? "", drawnWith: "the mark of the page" });
+    await expect(connectPlaneAction(form)).resolves.toEqual(
+      expect.objectContaining({
+        sentence: `${CHANGED} ${EMPTIED}`,
+        drawnWith: "the mark of the page",
+        storedMark: after?.updatedAt ?? "",
+      }),
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(saved).toEqual([]);
   });
@@ -523,7 +564,9 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     for (const fields of rejected) {
       const form = entered({ projectId: "p-2", ...fields, openedWith: mark ?? "" });
       if (mark === null) form.delete("openedWith");
-      await expect(connectPlaneAction(form)).rejects.toThrow(CHANGED);
+      await expect(connectPlaneAction(form)).resolves.toEqual(
+        expect.objectContaining({ sentence: expect.stringContaining(CHANGED), storedMark: stored?.updatedAt ?? "" }),
+      );
     }
     expect(decryptSecret).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -538,7 +581,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     };
     registerPlaneConnector(deps);
     await connectPlaneAction(entered({ baseUrl: "https://other.example.com" }));
-    await expect(connectPlaneAction(entered({ apiToken: "" }))).rejects.toThrow(CHANGED);
+    await expect(connectPlaneAction(entered({ apiToken: "" }))).resolves.toEqual(refusedWith(CHANGED));
     expect(saved).toMatchObject([{ baseUrl: "https://other.example.com" }]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -565,7 +608,9 @@ describe("connectPlaneAction asks Plane before it stores", () => {
     async (baseUrl) => {
       const { deps, saved } = makeDeps();
       registerPlaneConnector(deps);
-      await expect(connectPlaneAction(entered({ baseUrl }))).rejects.toThrow("Enter a valid http(s) base URL");
+      await expect(connectPlaneAction(entered({ baseUrl }))).resolves.toEqual(
+        refusedWith("Enter a valid http(s) base URL"),
+      );
       expect(fetchMock).not.toHaveBeenCalled();
       expect(saved).toEqual([]);
     },
@@ -579,7 +624,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
   ])("the %s %j is refused, with no request and nothing stored", async (field, value, message) => {
     const { deps, saved } = makeDeps();
     registerPlaneConnector(deps);
-    await expect(connectPlaneAction(entered({ [field]: value }))).rejects.toThrow(message);
+    await expect(connectPlaneAction(entered({ [field]: value }))).resolves.toEqual(refusedWith(message));
     expect(fetchMock).not.toHaveBeenCalled();
     expect(saved).toEqual([]);
   });
@@ -597,7 +642,7 @@ describe("connectPlaneAction asks Plane before it stores", () => {
         }),
     );
 
-    await expect(connectPlaneAction(entered())).rejects.toThrow("upstream fetch failed (network/timeout)");
+    await expect(connectPlaneAction(entered())).resolves.toEqual(refusedWith(NOT_REACHED));
 
     expect(timeout).toHaveBeenCalledWith(15000);
     expect(saved).toEqual([]);
@@ -625,14 +670,95 @@ describe("connectPlaneAction asks Plane before it stores", () => {
       return new Response(body, { status: 200 });
     });
 
-    const error = await connectPlaneAction(entered()).then(
-      () => null,
-      (thrown: Error) => thrown,
-    );
+    const refusal = await answerOf(entered());
 
-    expect(error?.message).toBe(NOT_REACHED);
-    expect(error?.cause).toBeUndefined();
+    expect(refusal).toEqual(refusedWith(NOT_REACHED));
+    expect(JSON.stringify(refusal)).not.toContain("entered-token");
     expect(timeout.mock.calls).toEqual([[15000]]);
     expect(saved).toEqual([]);
+  });
+});
+
+describe("connectPlaneAction: what is answered and what is thrown", () => {
+  const entered = (fields: Record<string, string> = {}) =>
+    formData({
+      baseUrl: "https://plane.example.com/",
+      workspaceSlug: " acme ",
+      projectId: "p-1",
+      apiToken: "entered-token",
+      ...fields,
+    });
+
+  // Breaks if the typed text is trimmed or normalized on its way back into the field.
+  it("a refusal answers the fields as they were typed, and never the token", async () => {
+    const { deps } = makeDeps();
+    registerPlaneConnector(deps);
+    fetchMock.mockImplementation(async () => new Response("no", { status: 403 }));
+
+    const refusal = await answerOf(entered());
+
+    expect(refusal).toMatchObject({
+      baseUrl: "https://plane.example.com/",
+      workspaceSlug: " acme ",
+      projectId: "p-1",
+      drawnWith: "",
+      storedMark: "",
+    });
+    expect(JSON.stringify(refusal)).not.toContain("entered-token");
+  });
+
+  it("says nothing about the token field when none was typed", async () => {
+    const { deps } = makeDeps();
+    registerPlaneConnector(deps);
+
+    await expect(connectPlaneAction(entered({ apiToken: "  " }))).resolves.toMatchObject({
+      sentence:
+        "An API token is required to connect a Plane instance. Mint a user-level token in Plane (Profile → API Tokens) and paste it here.",
+    });
+  });
+
+  it("a success answers nothing and has the setup page drawn again", async () => {
+    const { deps, saved } = makeDeps();
+    registerPlaneConnector(deps);
+
+    await expect(connectPlaneAction(entered())).resolves.toBeNull();
+
+    expect(saved).toHaveLength(1);
+    expect(vi.mocked(revalidatePath).mock.calls).toEqual([["/connectors/cinatra-ai/plane-connector/setup"]]);
+  });
+
+  it("a missing right is thrown, with nothing read or asked", async () => {
+    const loadInstanceConfig = vi.fn(async () => null);
+    registerPlaneConnector(makeDeps({ loadInstanceConfig }).deps);
+    setExtensionActionGuard(async () => {
+      throw new Error("forbidden");
+    });
+
+    await expect(connectPlaneAction(entered())).rejects.toThrow("forbidden");
+
+    expect(loadInstanceConfig).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<PlaneConnectorHostDeps>]>([
+    ["reading the settings", { loadInstanceConfig: async () => Promise.reject(new Error("no database")) }],
+    ["storing the settings", { saveInstanceConfig: async () => Promise.reject(new Error("no database")) }],
+    [
+      "encrypting the token",
+      {
+        secretsCodec: {
+          encryptSecret: () => {
+            throw new Error("no database");
+          },
+          decryptSecret: () => "unused",
+        },
+      },
+    ],
+  ])("a failure of %s is thrown, not answered", async (_what, broken) => {
+    const { deps } = makeDeps();
+    registerPlaneConnector({ ...deps, ...broken });
+    openedWith = "";
+
+    await expect(connectPlaneAction(entered())).rejects.toThrow("no database");
   });
 });

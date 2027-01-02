@@ -11,9 +11,12 @@
 // compiles to an unevaluated `{ type: X, props }` element — so we assert
 // presence/order/props on those elements directly, and additionally
 // hand-invoke the (non-exported, plain sync) tab-content components to
-// verify what each tab actually renders.
+// verify what each tab actually renders. The form is a client component with
+// state, so what it draws is read from the markup of the whole page; what a
+// person does with it is in plane-setup-form.test.ts.
 import { describe, it, expect, afterEach } from "vitest";
 import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { PlaneConnectorSetupImpl } from "../plane-setup-impl";
 import {
   registerPlaneConnector,
@@ -23,8 +26,8 @@ import {
 } from "../deps";
 import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
 import { Tabs, TabsListRow, TabsTrigger, TabsContent } from "@cinatra-ai/sdk-ui/tabs";
-import { Card, Input } from "@cinatra-ai/design-primitives";
-import { connectPlaneAction } from "../actions";
+import { Card } from "@cinatra-ai/design-primitives";
+import { PlaneSetupForm } from "../plane-setup-form";
 
 const INSTANCE: PlaneInstanceConfig = {
   instanceId: "plane-default",
@@ -118,35 +121,26 @@ describe("PlaneConnectorSetupImpl — tab presence + order (Help always LAST)", 
   });
 });
 
+/** The markup of the whole page, and its input fields by name. */
+async function markupOfPage() {
+  const markup = renderToStaticMarkup(await PlaneConnectorSetupImpl());
+  const fields = (markup.match(/<input [^>]*>/g) ?? []).map(
+    (tag) => [/ name="([^"]*)"/.exec(tag)![1], / value="([^"]*)"/.exec(tag)?.[1] ?? ""] as const,
+  );
+  return { markup, fields };
+}
+
 describe("PlaneConnectorSetupImpl — the settings that the form was opened with", () => {
-  /** The form that is saved, on a page with these settings: its key and its hidden field. */
-  async function form(load: PlaneConnectorHostDeps["loadInstanceConfig"]) {
+  async function marks(load: PlaneConnectorHostDeps["loadInstanceConfig"]) {
     registerPlaneConnector({ ...buildDeps(null), loadInstanceConfig: load });
-    const root = (await PlaneConnectorSetupImpl()) as React.ReactElement<Record<string, unknown>>;
-    const panel = findAllOfType(root, TabsContent)[0].props as Record<string, unknown>;
-    const inner = panel.children as React.ReactElement<Record<string, unknown>>;
-    const rendered = (inner.type as (props: Record<string, unknown>) => React.ReactElement)(inner.props);
-    const forms = findAllOfType(rendered, "form").filter((el) => (el.props as Record<string, unknown>).action === connectPlaneAction);
-    expect(forms).toHaveLength(1);
-    const fields = findAllOfType(forms[0], Input).map((field) => field.props as Record<string, unknown>);
-    return { key: forms[0].key, marks: fields.filter((field) => field.name === "openedWith") };
+    return (await markupOfPage()).fields.filter(([name]) => name === "openedWith").map(([, value]) => value);
   }
 
   // Breaks if the form shows some settings and carries the mark of others.
   it("the form carries when they were saved, and nothing when none are saved or readable", async () => {
-    expect((await form(async () => INSTANCE)).marks).toEqual([{ type: "hidden", name: "openedWith", value: INSTANCE.updatedAt }]);
-    expect((await form(async () => null)).marks).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
-    expect((await form(async () => Promise.reject(new Error("no database")))).marks).toEqual([{ type: "hidden", name: "openedWith", value: "" }]);
-  });
-
-  // React keeps typed text in a form that keeps its key, and renews the hidden field.
-  // Breaks if a refresh puts the mark of newer settings beside text typed over older ones.
-  it("the form starts anew when other settings are stored, and only then", async () => {
-    const { key } = await form(async () => INSTANCE);
-    expect((await form(async () => ({ ...INSTANCE }))).key).toBe(key);
-    // Saved again with the same values: the mark is another one, so the form is too.
-    expect((await form(async () => ({ ...INSTANCE, updatedAt: "2026-06-20T00:00:00.000Z" }))).key).not.toBe(key);
-    expect((await form(async () => null)).key).not.toBe(key);
+    expect(await marks(async () => INSTANCE)).toEqual([INSTANCE.updatedAt]);
+    expect(await marks(async () => null)).toEqual([""]);
+    expect(await marks(async () => Promise.reject(new Error("no database")))).toEqual([""]);
   });
 });
 
@@ -186,10 +180,9 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
     expect(helpPanel.className).toContain("max-w-xl");
   });
 
-  it("Setup tab content renders the connection form with the connect server action and all four fields, reflecting the persisted instance", async () => {
+  it("Setup tab content renders one connection form with all four fields, reflecting the persisted instance", async () => {
     const panels = await getContentPanels(INSTANCE);
-    const setupPanel = panels.get("setup")!;
-    const setupInner = setupPanel.children as React.ReactElement<{
+    const setupInner = panels.get("setup")!.children as React.ReactElement<{
       instance: PlaneInstanceConfig | null;
       isConnected: boolean;
     }>;
@@ -203,36 +196,24 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
     )(setupInner.props);
 
     expect(hasElementOfTypeRef(rendered, Card)).toBe(true);
+    expect(findAllOfType(rendered, PlaneSetupForm)).toHaveLength(1);
 
-    // The <form> is wired to the real connect server action (not a stub/no-op).
-    const forms = findAllOfType(rendered, "form");
-    expect(forms).toHaveLength(1);
-    expect((forms[0].props as Record<string, unknown>).action).toBe(connectPlaneAction);
+    // All four fields of connectPlaneAction's schema are present by `name`, with
+    // the mark, and reflect the persisted instance's saved values.
+    const { markup, fields } = await markupOfPage();
+    expect(markup.match(/<form /g)).toHaveLength(1);
+    expect(Object.fromEntries(fields)).toEqual({
+      openedWith: INSTANCE.updatedAt,
+      drawnWith: INSTANCE.updatedAt,
+      baseUrl: INSTANCE.baseUrl,
+      workspaceSlug: INSTANCE.workspaceSlug,
+      projectId: INSTANCE.projectId,
+      apiToken: "",
+    });
 
-    // All four Input fields declared by connectPlaneAction's schema are
-    // present, by `name` (not just label text) — baseUrl, workspaceSlug,
-    // projectId, apiToken — and reflect the persisted instance's saved
-    // values via `defaultValue` (uncontrolled inputs; this is what actually
-    // survives a re-render, not just text appearing anywhere on the page).
-    const inputs = findAllOfType(forms[0], Input);
-    const byName = new Map(
-      inputs.map((el) => [
-        (el.props as Record<string, unknown>).name as string,
-        el.props as Record<string, unknown>,
-      ]),
-    );
-    expect([...byName.keys()].sort()).toEqual(
-      ["apiToken", "baseUrl", "openedWith", "projectId", "workspaceSlug"].sort(),
-    );
-    expect(byName.get("baseUrl")!.defaultValue).toBe(INSTANCE.baseUrl);
-    expect(byName.get("workspaceSlug")!.defaultValue).toBe(INSTANCE.workspaceSlug);
-    expect(byName.get("projectId")!.defaultValue).toBe(INSTANCE.projectId);
-
-    const html = renderToText(rendered);
-    expect(html).toContain("Base URL");
-    expect(html).toContain("Workspace slug");
-    expect(html).toContain("Project id");
-    expect(html).toContain("API token");
+    for (const label of ["Base URL", "Workspace slug", "Project id", "API token"]) {
+      expect(markup).toContain(label);
+    }
   });
 
   // Breaks if any part of the token is shown, in the summary or in the form: the
@@ -251,12 +232,13 @@ describe("PlaneConnectorSetupImpl — content mapping per tab", () => {
       const deps = buildDeps({ ...INSTANCE, encryptedPat: { ciphertext: token.replaceAll("a", "c"), iv: token.replaceAll("a", "d") } });
       deps.secretsCodec.decryptSecret = () => token;
       registerPlaneConnector(deps);
-      return JSON.stringify(shownOf(await PlaneConnectorSetupImpl()));
+      // The markup, and every property of the elements: what goes to the browser.
+      return JSON.stringify([shownOf(await PlaneConnectorSetupImpl()), (await markupOfPage()).markup]);
     };
     // As long as real tokens, of different length and without a common sign.
     const page = await pageFor("1a".repeat(21));
     expect(page).toContain("Stored (encrypted)");
-    expect(page).toContain('["name","apiToken"]');
+    expect(page).toContain('["isConnected",true]');
     expect(await pageFor("2b".repeat(25))).toBe(page);
   });
 

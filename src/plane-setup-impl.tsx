@@ -4,7 +4,7 @@
 //   - <ConnectorSetupPage> shell (header + Wide content column, sdk-ui)
 //   - <Tabs>/<TabsListRow>/<TabsTrigger>/<TabsContent> shared by sdk-ui
 //   - <Card> chrome with <CardHeader><CardTitle><CardDescription/></CardHeader><CardContent>
-//   - <Input>/<Button> primitives supplied by the host — never raw form controls
+//   - <Input>/<Button>/<Alert> primitives supplied by the host — never raw form controls
 //   - semantic tokens only (text-foreground, bg-surface, border-line, ...)
 //   - no emojis
 //
@@ -22,28 +22,27 @@
 //
 // The connect flow: paste a Plane PAT (user-level token, minted via
 // POST /api/users/api-tokens/), the base URL, and the workspace slug + project
-// id (explicit mapping, never implicitly derived). `connectPlaneAction` encrypts
+// id (explicit mapping, never implicitly derived). The form is the client part
+// (./plane-setup-form), so that a refused save keeps it. `connectPlaneAction` encrypts
 // the PAT via the host secretsCodec (never plaintext) and persists it through
 // the already-wired saveInstanceConfig, once Plane has answered. On update, leaving
 // the token field blank keeps the stored token while the base URL stays the same.
 // The form carries the mark of the settings it was opened with, so that an older one
 // does not write its values over newer settings.
+// A refused save is answered on the page; see ./actions.
 // The page reflects connected / not-connected state from
-// the persisted instance config; after a save the App-Router form action
-// re-renders this server component, so the state updates in place.
+// the persisted instance config; a save that stored has this server component
+// drawn again (./actions), so the state updates in place.
 
 import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
 import { Tabs, TabsListRow, TabsTrigger, TabsContent } from "@cinatra-ai/sdk-ui/tabs";
 import {
   Card,
-  CardContent,
   CardHeader,
   CardTitle,
   CardDescription,
-  Input,
-  Button,
 } from "@cinatra-ai/design-primitives";
-import { connectPlaneAction } from "./actions";
+import { PlaneSetupForm } from "./plane-setup-form";
 import { getPlaneDeps, settingsMark, type PlaneInstanceConfig } from "./deps";
 
 async function loadInstance(): Promise<PlaneInstanceConfig | null> {
@@ -97,7 +96,14 @@ function SetupTabContent({
           authenticator on server-to-server calls.
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-6">
+      {/* Only these strings go to the browser: never the stored token, in no form. */}
+      <PlaneSetupForm
+        mark={settingsMark(instance)}
+        isConnected={isConnected}
+        baseUrl={instance?.baseUrl ?? ""}
+        workspaceSlug={instance?.workspaceSlug ?? ""}
+        projectId={instance?.projectId ?? ""}
+      >
         {isConnected && instance ? (
           <ConnectedSummary instance={instance} />
         ) : (
@@ -108,94 +114,7 @@ function SetupTabContent({
             the work item start and target dates (day-level).
           </p>
         )}
-
-        {/* The key: with other settings on a refreshed page the form starts anew, so that
-            its mark never stands beside values typed over older ones. */}
-        <form key={settingsMark(instance)} action={connectPlaneAction} className="flex flex-col gap-4">
-          <Input type="hidden" name="openedWith" value={settingsMark(instance)} />
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="plane-base-url"
-              className="text-sm font-medium text-foreground"
-            >
-              Base URL
-            </label>
-            <Input
-              id="plane-base-url"
-              name="baseUrl"
-              type="url"
-              inputMode="url"
-              autoComplete="off"
-              placeholder="https://plane.example.com"
-              defaultValue={instance?.baseUrl ?? ""}
-              required
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="plane-workspace-slug"
-              className="text-sm font-medium text-foreground"
-            >
-              Workspace slug
-            </label>
-            <Input
-              id="plane-workspace-slug"
-              name="workspaceSlug"
-              autoComplete="off"
-              placeholder="acme"
-              defaultValue={instance?.workspaceSlug ?? ""}
-              required
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="plane-project-id"
-              className="text-sm font-medium text-foreground"
-            >
-              Project id
-            </label>
-            <Input
-              id="plane-project-id"
-              name="projectId"
-              autoComplete="off"
-              placeholder="the project UUID from its Plane URL"
-              defaultValue={instance?.projectId ?? ""}
-              required
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="plane-api-token"
-              className="text-sm font-medium text-foreground"
-            >
-              API token
-            </label>
-            <Input
-              id="plane-api-token"
-              name="apiToken"
-              type="password"
-              autoComplete="off"
-              placeholder={
-                isConnected
-                  ? "Leave blank to keep the stored token"
-                  : "plane_api_..."
-              }
-              required={!isConnected}
-            />
-            <span className="text-xs text-muted-foreground">
-              User-level Plane API token (begins with plane_api_). Stored
-              encrypted at rest; never displayed after saving.
-            </span>
-          </div>
-
-          <div>
-            <Button type="submit">Save</Button>
-          </div>
-        </form>
-      </CardContent>
+      </PlaneSetupForm>
     </Card>
   );
 }
